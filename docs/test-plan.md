@@ -148,3 +148,181 @@ nenhuma regressão nem defeito de produção encontrado nesta rodada. Ver detalh
 final do agente QA.
 
 ---
+
+## US02 — Registrar gasto
+
+**BDD fonte**: [`docs/bdd/registrar-gasto.md`](./bdd/registrar-gasto.md)
+**Escopo/regras de negócio**: [`docs/backlog/escopo-termometro-gastos.md`](./backlog/escopo-termometro-gastos.md), regra 2 (Gastos)
+**Código validado**: `src/domain/gasto.ts`, `src/routes/gastos.ts`, `src/server.ts`
+**Testes do dev (não duplicados aqui)**: `tests/unit/gasto-validation.test.ts` (validação pura),
+`tests/unit/registrar-gasto.test.ts` (API via Supertest, cobrindo os 8 cenários literais do BDD)
+
+### 1. Resumo: implementado vs. BDD
+
+O endpoint `POST /api/gastos` implementa integralmente os 8 cenários do BDD:
+
+| Cenário BDD | Implementado? | Onde |
+|---|---|---|
+| Registrar gasto válido com descrição | Sim | `createGasto` → `status: "created"`, HTTP 201 |
+| Registrar gasto sem descrição (opcional) | Sim | `descricao` persistida como `null` quando omitida |
+| Registrar gasto com data igual à data atual (limite) | Sim | só `data > hoje` é rejeitada; igual é aceita |
+| Registrar gasto retroativo (mês anterior ao corrente) | Sim | não há validação de "mês corrente" para gasto, só de data futura |
+| Registrar gasto com descrição de exatamente 200 caracteres (limite) | Sim | `descricao.length > 200` é o único corte |
+| Rejeitar gasto com valor zero ou negativo | Sim | HTTP 422, campo `valor` |
+| Rejeitar gasto com data futura (mesmo entre meses) | Sim | HTTP 422, campo `data` |
+| Rejeitar gasto com descrição acima de 200 caracteres | Sim | HTTP 422, campo `descricao` |
+
+**Decisão técnica já registrada e confirmada (não é divergência)**: o contrato da API usa
+`data` em formato ISO `YYYY-MM-DD`, comparada em UTC contra a data do servidor
+(`startOfUtcDay`). Isso é o contrato esperado para esta versão, não um gap.
+
+Nenhuma divergência entre BDD e código foi encontrada nos 8 cenários. Um **defeito real** foi
+encontrado ao explorar valores numéricos fora do domínio de negócio esperado (não coberto pelo
+BDD) — ver seção 2, "Negação/erro", e o registro de defeito abaixo.
+
+**Defeito encontrado**: a regra de negócio 2 do escopo exige "valor deve ser um número
+positivo (> 0)". A validação atual (`typeof valor !== "number" || Number.isNaN(valor) || valor
+<= 0`) trata `Infinity` como válido, pois `Infinity` é `typeof "number"`, não é `NaN` e não é
+`<= 0`. Isso não viola nenhum cenário literal do BDD (que não menciona `Infinity`), mas viola a
+regra de negócio de "valor monetário positivo" em espírito. Consequência observada: como a
+validação aceita `Infinity`, `createGasto` tenta persistir esse valor via Prisma, e a chamada
+**rejeita com uma exceção não tratada** (`PrismaClientValidationError: Argument valor is
+missing`) em vez de retornar um `422` controlado. Esse caminho **não é alcançável através de um
+corpo HTTP JSON padrão** (JSON não representa o literal `Infinity`; `JSON.stringify` o converte
+para `null`, que já cai no caminho de erro esperado), então o risco prático em produção é baixo
+hoje, mas o código de validação está, na prática, incorreto para essa entrada caso algum
+chamador interno (não-HTTP) do domínio venha a existir. Documentado com dois testes
+`it.fails` em `tests/qa/negacao/registrar-gasto.negacao.test.ts`, que continuam servindo de
+alarme automático: se o comportamento mudar (bug corrigido ou piorado), esses testes passam a
+falhar, sinalizando a necessidade de atualizar este registro. **Não foi corrigido pelo QA**,
+conforme regra do processo (QA não altera código de produção).
+
+### 2. Classificação dos testes por tipo
+
+#### Funcional (caminho feliz)
+
+Cobertos pelos testes do dev em `tests/unit/registrar-gasto.test.ts` (via API/Supertest) e
+`tests/unit/gasto-validation.test.ts` (validação pura). A suíte de regressão do QA
+(`tests/qa/regressao/`) complementa validando o **contrato de resposta** (`id`, `data`, `valor`,
+`descricao`, `createdAt`) e o **contrato do corpo de erro** de validação, sem repetir os
+asserts já feitos pelo dev.
+
+- Risco: **Baixo** — caminho simples, já coberto por 2 camadas de teste do dev.
+
+#### Negação/erro
+
+BDD só nomeia 3 cenários de erro (valor ≤ 0; data futura; descrição > 200 caracteres). A suíte
+`tests/qa/negacao/registrar-gasto.negacao.test.ts` complementa com casos derivados das regras
+de validação (`validateRegistrarGastoInput`) e do formato de payload HTTP, não previstos
+literalmente no BDD:
+
+- payload vazio `{}`; campos ausentes (`data`, `valor` individualmente);
+- tipos incorretos: `valor` como string/boolean, `data` como number, `descricao` como
+  number/boolean;
+- formatos de data inválidos/não-ISO: formato brasileiro (`12/08/2026`), separador errado
+  (`2026/08/12`), string arbitrária, string vazia, mês inexistente (`2026-13-01`), dia
+  inexistente (`2026-02-30`);
+- múltiplos campos inválidos simultaneamente (`data` futura + `valor` negativo), validando que
+  `details` reporta ambos;
+- valores numéricos especiais `NaN`/`Infinity` — testados diretamente na função de domínio
+  (não via HTTP, já que JSON não representa esses literais; ver nota de método no próprio
+  arquivo de teste). `NaN` já é corretamente rejeitado; `Infinity` **não é** — ver defeito
+  registrado na seção 1.
+
+- Risco: **Médio** — entradas malformadas são o tipo de erro mais comum vindo de um cliente
+  HTTP real; a maioria dos casos já está coberta corretamente, mas o caso `Infinity` mostra que
+  vale a pena manter rede de segurança para valores numéricos fora do domínio esperado.
+
+#### Exploratório/limite
+
+BDD cobre a borda de "data igual a hoje" e "descrição com exatamente 200 caracteres", mas não
+outras bordas relevantes. A suíte `tests/qa/exploratorio/registrar-gasto.exploratorio.test.ts`
+explora:
+
+- fronteira de "data futura" em relação à hora exata dentro do dia UTC — hipótese: como a
+  comparação trunca para `startOfUtcDay`, a hora exata do "agora" (23:59:59.999Z vs.
+  00:00:00.001Z) não deveria mudar o resultado, e o instante 1ms antes da meia-noite UTC de
+  hoje ainda deveria tratar "hoje" como futuro. Resultado observado: confirmado em ambos os
+  casos — a implementação usa corretamente o dia calendário UTC, não a hora exata, e não há
+  dependência de fuso horário do cliente (a API nunca recebe fuso horário, só `YYYY-MM-DD`);
+- precisão numérica do `valor` com 15 casas decimais — hipótese: não há arredondamento
+  aplicado no domínio. Resultado observado: aceito e devolvido sem nenhuma perda de precisão
+  (dentro do que `Float`/JS permite);
+- `descricao: ""` (string vazia explícita) vs. `descricao` omitida — hipótese: como a
+  validação só entra no bloco de checagem quando `descricao !== undefined && descricao !==
+  null`, uma string vazia é "válida" e é persistida literalmente como `""`, diferente de
+  omitir o campo (que persiste `null`). Resultado observado: confirmado — são dois valores
+  finais diferentes no banco (`""` vs. `null`) para uma intenção de usuário provavelmente
+  equivalente ("não tenho descrição para este gasto").
+
+- Risco: **Baixo/Médio** — a fronteira de data/UTC é a mais crítica de documentar (é a base de
+  toda a regra de "sem data futura" e de pertencimento de gasto a mês/ano); o caso de
+  `descricao: ""` vs. omitida é um **gap de especificação** (ver abaixo), não um bug.
+
+**Gap de especificação (não é bug)**: o BDD não define se `descricao: ""` deveria ser
+normalizada para `null` (mesmo significado de "sem descrição") ou mantida como string vazia.
+O comportamento atual (mantém `""`) é uma implementação razoável na ausência de uma regra
+explícita, mas pode gerar inconsistência de exibição futura (ex.: US04/US09 mostrando uma
+"descrição em branco" em vez de omitir o campo visualmente) caso o PM decida que os dois casos
+devem ser equivalentes. Registrado aqui para eventual esclarecimento futuro do PM, não como
+defeito de QA.
+
+#### Regressão
+
+Regras de negócio "sensíveis" desta US, que se mudarem devem disparar reexecução obrigatória
+de `tests/qa/regressao/registrar-gasto.regressao.test.ts`, `tests/unit/registrar-gasto.test.ts`
+e `tests/unit/gasto-validation.test.ts`:
+
+| Regra sensível | O que pode impactar se mudar |
+|---|---|
+| Contrato de resposta de `POST /api/gastos` (`id`, `data`, `valor`, `descricao`, `createdAt`) | Consumido futuramente pela listagem de gastos (US04) e pela tela principal (US09); remover/renomear um campo quebra esses consumidores silenciosamente. |
+| Contrato do corpo de erro de validação (`error`, `message`, `details[].field/message`) | Se o formato mudar (ex.: `details` virar um objeto em vez de array), qualquer client que hoje itera `details` para exibir mensagens de campo quebra. |
+| Pertencimento do gasto ao mês/ano derivado do campo `data` (não da data da requisição) | É a base do "lançamento retroativo" (US02) e de todo o cálculo do termômetro por mês/ano (US03) e listagem por mês (US04). Se a lógica passar a gravar/normalizar a data para o mês corrente da requisição, o cálculo do termômetro de meses passados ficaria incorreto silenciosamente. |
+| Comparação de "data futura" via `startOfUtcDay` (truncamento para dia UTC, não hora exata) | Se a comparação passar a considerar hora/fuso horário do cliente, o teste exploratório de fronteira UTC deixaria de refletir o comportamento real e a regra "data igual a hoje é permitida" poderia ficar inconsistente perto da virada do dia. |
+| Validação `valor > 0` sem tratar `Infinity` | Já é um defeito conhecido (ver seção 1); se uma correção for feita, os dois testes `it.fails` devem passar a `it` normal (ver nota nos próprios testes). |
+
+### 3. Decisão sobre automação de regressão
+
+**Decisão: sim, testes de regressão automatizados são necessários agora**, pelos mesmos
+motivos estruturais da US01, com um agravante específico desta US:
+
+1. US02 é uma das duas fontes de dados fundamentais do produto (a outra é a meta, US01) — o
+   pertencimento de um gasto ao seu mês/ano (derivado da própria `data`, não da requisição) é
+   uma regra sutil e fácil de quebrar por engano (ex.: alguém "simplificar" o código e passar a
+   usar a data corrente do servidor por padrão), com impacto silencioso e só perceptível no
+   cálculo do termômetro (US03) — por isso vale travar essa regra com teste automatizado agora,
+   antes que US03 seja implementada em cima dela.
+2. O contrato de resposta já será consumido por US03/US04/US09; mudanças não intencionais nos
+   campos retornados devem ser pegas imediatamente.
+
+Não foi criada suíte de regressão para aspectos de performance/concorrência de escrita — fora
+de escopo desta US e desproporcional ao tamanho da funcionalidade.
+
+### 4. Estrutura dos testes de QA criados
+
+```
+tests/qa/
+  regressao/registrar-gasto.regressao.test.ts       (5 testes)
+  negacao/registrar-gasto.negacao.test.ts            (18 testes, incluindo 2 it.fails de defeito documentado)
+  exploratorio/registrar-gasto.exploratorio.test.ts  (4 testes)
+```
+
+### 5. Resultado da execução
+
+`npm test` executado em 2026-08-12: **todos os 81 testes passaram** (35 já existentes da US01
++ 9 do dev da US02 + 27 novos do QA da US02), incluindo os 2 testes `it.fails` que documentam o
+defeito de `valor: Infinity` (eles "passam" porque a asserção interna falha como esperado — é o
+mecanismo usado para registrar um defeito conhecido sem quebrar a suíte nem exigir alteração de
+código de produção). Nenhuma regressão na US01 foi causada pela US02.
+
+**Defeito real encontrado** (não corrigido pelo QA, ver seção 1 para detalhes completos):
+`valor: Infinity` passa pela validação (`validateRegistrarGastoInput` retorna `valid: true`) e
+depois quebra de forma não controlada em `createGasto` (exceção do Prisma, não um `422`
+limpo). Não é alcançável via um corpo HTTP JSON padrão hoje, mas é um bug real na função de
+validação, reportado para correção futura do time de Dev.
+
+**Gap de especificação encontrado** (não é bug, ver seção 2): comportamento de
+`descricao: ""` (string vazia) vs. `descricao` omitida não é definido pelo BDD; a implementação
+atual os trata de forma diferente (`""` persistida vs. `null`).
+
+---

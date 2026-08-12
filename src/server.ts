@@ -5,6 +5,7 @@ import { fileURLToPath } from "node:url";
 import type { PrismaClient } from "@prisma/client";
 import { prisma as defaultPrisma } from "./domain/prisma";
 import { registerMetaRoutes } from "./routes/metas";
+import { registerGastoRoutes } from "./routes/gastos";
 
 const __dirname = path.dirname(fileURLToPath(import.meta.url));
 
@@ -24,6 +25,7 @@ export function buildServer(prisma: PrismaClient = defaultPrisma) {
   // arquivos separados dentro de src/domain/, para permitir teste unitário sem
   // precisar do servidor HTTP rodando.
   registerMetaRoutes(app, prisma);
+  registerGastoRoutes(app, prisma);
 
   return app;
 }

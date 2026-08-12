@@ -707,3 +707,120 @@ defeito real foi encontrado; a única observação relevante é a assimetria de 
 observação de qualidade, não como bug bloqueante.
 
 ---
+
+## US06 — Editar gasto
+
+**BDD fonte**: [`docs/bdd/editar-gasto.md`](./bdd/editar-gasto.md)
+**Escopo/regras de negócio**: [`docs/backlog/escopo-termometro-gastos.md`](./backlog/escopo-termometro-gastos.md), regra 2 (Gastos) e regra 4 (formato de datas)
+**Código validado**: `src/domain/gasto.ts` (`updateGasto`), `src/routes/gastos.ts` (`PUT /api/gastos/:id`)
+**Testes do dev (não duplicados aqui)**: `tests/unit/editar-gasto.test.ts` (API via Supertest,
+cobrindo os 4 cenários literais do BDD)
+
+### 1. Resumo: implementado vs. BDD
+
+O endpoint `PUT /api/gastos/:id` implementa integralmente os 4 cenários do BDD: edição de valor
+e descrição com sucesso (com `data` retornada em `dd/mm/aaaa`), edição removendo a descrição
+(campo opcional, resultando em `null`), rejeição de edição de gasto inexistente (404), e
+rejeição de valor negativo (422, gasto original preservado).
+
+**Decisão de produto já confirmada e implementada (não é divergência)**: a edição é um REPLACE
+completo — `data` e `valor` são obrigatórios em toda edição (reaproveitando
+`validateRegistrarGastoInput`, a mesma validação da criação, US02); só `descricao` é opcional,
+resultando em `null` quando omitida. Isso está coerente com a nota do BDD ("reaproveita
+exatamente a mesma validação de 'registrar gasto'"), então não é reaberto como divergência.
+
+Nenhuma divergência entre BDD e código foi encontrada, e nenhum defeito real foi identificado
+nesta US.
+
+### 2. Classificação dos testes por tipo
+
+#### Funcional (caminho feliz)
+
+Cobertos pelos testes do dev em `tests/unit/editar-gasto.test.ts`. A suíte de regressão do QA
+(`tests/qa/regressao/editar-gasto.regressao.test.ts`) complementa validando o contrato de
+resposta (incluindo o formato `dd/mm/aaaa` do campo `data`) e a **integração ponta a ponta**:
+editar o valor de um gasto reflete imediatamente no total agregado retornado por
+`GET /api/gastos` (US04) **e** no `totalGasto`/`percentualMetaGasta` de `GET /api/termometro`
+(US03), sem duplicar nem deixar registro fantasma.
+
+- Risco: **Baixo** para o caminho funcional; **Médio** para a integração com listagem e
+  termômetro, pelo mesmo motivo já registrado na US05.
+
+#### Negação/erro
+
+O BDD nomeia 2 cenários de erro (gasto inexistente; valor negativo). A suíte
+`tests/qa/negacao/editar-gasto.negacao.test.ts` complementa com:
+
+- confirmação explícita, via HTTP, de que o **REPLACE completo é obrigatório**: editar enviando
+  só `valor` (sem `data`) é rejeitado com 422 campo `data`, e vice-versa — mesmo o gasto já
+  tendo uma data válida cadastrada. Isso não é um bug: é o comportamento de produto já decidido
+  (não é um PATCH parcial), mas vale ter teste de contrato explícito para essa decisão, já que é
+  fácil de "corrigir" por engano no futuro (ex.: alguém assumir que deveria ser um PATCH e tornar
+  `data`/`valor` opcionais na edição);
+- tipos incorretos e data futura na edição — reaproveitam a mesma validação já testada
+  exaustivamente na US02, então cobertos aqui apenas com 1-2 casos representativos, sem
+  duplicar toda a suíte de negação da US02;
+- **`id` no path com tipo/formato inesperado** (`"abc"`, `"8.5"`) — ambos tratados como gasto
+  inexistente e retornam **404** (não 422, não 500), por uma checagem explícita
+  `Number.isInteger(id)` na rota. Este é o comportamento correto e serve de contraste positivo
+  com o defeito real encontrado na US08 (ver seção daquela US) — aqui, diferente da meta, o
+  contrato de "id malformado = 404" é implementado corretamente e de forma consistente entre
+  PUT (US06) e DELETE (US07);
+- **concorrência simples**: editar um gasto que acabou de ser removido (US07) retorna 404,
+  exatamente como se o gasto nunca tivesse existido;
+- editar o mesmo gasto duas vezes em sequência aplica sempre a última alteração enviada.
+
+- Risco: **Médio** — o ponto de maior valor é confirmar formalmente, com teste automatizado, o
+  contrato de "REPLACE completo" (campos obrigatórios), pois é a regra mais fácil de ser
+  alterada por engano em uma futura refatoração.
+
+#### Exploratório/limite
+
+A suíte `tests/qa/exploratorio/editar-gasto.exploratorio.test.ts` explora:
+
+- **editar um gasto trocando a data para outro mês** (caso explicitamente sugerido): hipótese
+  confirmada — como o pertencimento de um gasto a um mês/ano é sempre derivado do campo `data`
+  (não existe coluna própria de mês/ano no modelo `Gasto`), editar a data para outro mês faz o
+  gasto "migrar" de mês imediatamente, tanto na listagem (US04) quanto no termômetro (US03): sai
+  do mês antigo e passa a contar no mês novo, sem nenhuma ação extra de sincronização
+  necessária;
+- `descricao: ""` (string vazia) vs. omitida também na edição: confirmado que ambos resultam em
+  `null`, mesma normalização já decidida para a criação (US02).
+
+- Risco: **Alto** para o caso de "migração de mês" — é a prova mais direta de que a regra
+  central "pertencimento sempre derivado da data" (usada por US02, US03 e US04) continua
+  coerente também quando o dado é editado, não só quando é criado; um erro aqui poderia deixar
+  um gasto "contando duas vezes" ou "não contando em lugar nenhum" de forma sutil.
+
+#### Regressão
+
+| Regra sensível | O que pode impactar se mudar |
+|---|---|
+| REPLACE completo (data e valor obrigatórios em toda edição, só descricao é opcional) | Se um refactor tornar `data`/`valor` opcionais na edição (virando um PATCH parcial), o comportamento mudaria silenciosamente sem quebrar nenhum teste do dev — só os testes de negação do QA pegam essa regressão. |
+| Pertencimento do gasto ao mês/ano derivado da `data` atual (após a edição, não da data original) | Base do cenário "editar trocando a data para outro mês" — se a agregação do termômetro/listagem passar a usar algum campo cacheado de mês/ano em vez de reconsultar a `data`, a migração de mês pararia de funcionar. |
+| `id` malformado no path tratado como 404 (Number.isInteger explícito na rota) | Consistente com US07; se removido, `PUT /api/gastos/abc` passaria a tentar consultar o Prisma com `NaN`, resultando no mesmo tipo de defeito (500) já documentado na US08 para meta. |
+| Contrato de resposta com `data` em `dd/mm/aaaa` | Consumido pela tela principal (US09). |
+
+### 3. Decisão sobre automação de regressão
+
+**Decisão: sim, testes de regressão automatizados são necessários agora**, pelos mesmos motivos
+da US05, com um agravante: a "migração de mês" ao editar a `data` de um gasto é um cenário de
+alto risco silencioso (nenhum erro HTTP, só um número errado em algum lugar) e não tinha nenhum
+teste, do dev ou do QA, antes desta rodada.
+
+### 4. Estrutura dos testes de QA criados
+
+```
+tests/qa/
+  regressao/editar-gasto.regressao.test.ts       (4 testes)
+  negacao/editar-gasto.negacao.test.ts            (9 testes)
+  exploratorio/editar-gasto.exploratorio.test.ts  (3 testes)
+```
+
+### 5. Resultado da execução
+
+`npm test` executado em 2026-08-12: todos os testes desta US passaram (ver resumo consolidado ao
+final deste documento). Nenhuma regressão nas US anteriores foi causada pela US06, e nenhum
+defeito real foi encontrado.
+
+---

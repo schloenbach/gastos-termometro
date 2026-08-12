@@ -195,3 +195,73 @@ export async function createGasto(
   // data ISO original, sem nenhuma alteração; só a resposta é formatada.
   return { status: "created", gasto: { ...gasto, data: formatarDataBr(gasto.data) } };
 }
+
+/**
+ * Dados brutos recebidos na requisição de edição de gasto (US06), ainda não
+ * validados. O `id` do gasto a editar não faz parte deste payload — é
+ * identificado separadamente (via path param na rota), análogo ao mes/ano na
+ * edição de meta (US05).
+ *
+ * Reaproveita o mesmo formato de entrada de "registrar gasto" (US02): `data`,
+ * `valor` e `descricao` (opcional) — ver docs/bdd/editar-gasto.md.
+ */
+export type EditarGastoRawInput = RegistrarGastoRawInput;
+
+export type UpdateGastoResult =
+  | { status: "invalid"; errors: ValidationError[] }
+  | { status: "not_found" }
+  | { status: "updated"; gasto: GastoResponse };
+
+/**
+ * Edita um gasto já registrado, identificado por `id`, seguindo as regras do
+ * BDD `docs/bdd/editar-gasto.md` (US06):
+ * - reaproveita exatamente a mesma validação de "registrar gasto" (US02):
+ *   valor deve ser > 0, data é obrigatória e não pode ser futura, descricao é
+ *   opcional e limitada a 200 caracteres (com a mesma normalização de string
+ *   vazia -> null)
+ * - só é permitido editar se já existir um gasto com o `id` informado; caso
+ *   contrário, a operação é rejeitada (not_found) e nenhum gasto é alterado
+ * - cenário: editar removendo a descrição, por ser um campo opcional (limite)
+ *   — quando `descricao` não é informada no payload de edição, o gasto
+ *   resultante fica com `descricao: null`, exatamente como se uma string
+ *   vazia tivesse sido enviada (mesma normalização de normalizeDescricao)
+ */
+export async function updateGasto(
+  prisma: PrismaClient,
+  id: number,
+  input: EditarGastoRawInput,
+  referenceDate: Date = new Date()
+): Promise<UpdateGastoResult> {
+  const validation = validateRegistrarGastoInput(input, referenceDate);
+  if (!validation.valid) {
+    // cenário: rejeitar edição de gasto com valor negativo — nenhuma
+    // alteração é feita no gasto existente, pois retornamos antes de
+    // consultar/atualizar o banco.
+    return { status: "invalid", errors: validation.errors };
+  }
+
+  // cenário: rejeitar edição de gasto inexistente
+  const existing = await prisma.gasto.findUnique({ where: { id } });
+  if (!existing) {
+    return { status: "not_found" };
+  }
+
+  const data = parseDateOnly(input.data) as Date;
+  const valor = input.valor as number;
+  // cenário: editar gasto removendo a descrição (campo não informado) resulta
+  // em descricao nula, tratada da mesma forma que uma string vazia.
+  const normalizedDescricao = normalizeDescricao(input.descricao);
+  const descricao =
+    normalizedDescricao === undefined || normalizedDescricao === null
+      ? null
+      : (normalizedDescricao as string);
+
+  const gasto = await prisma.gasto.update({
+    where: { id },
+    data: { data, valor, descricao },
+  });
+
+  // cenário: a resposta retorna os dados atualizados com o campo `data` no
+  // formato brasileiro dd/mm/aaaa, não em ISO.
+  return { status: "updated", gasto: { ...gasto, data: formatarDataBr(gasto.data) } };
+}

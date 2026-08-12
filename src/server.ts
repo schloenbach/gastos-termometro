@@ -2,10 +2,13 @@ import Fastify from "fastify";
 import fastifyStatic from "@fastify/static";
 import path from "node:path";
 import { fileURLToPath } from "node:url";
+import type { PrismaClient } from "@prisma/client";
+import { prisma as defaultPrisma } from "./domain/prisma";
+import { registerMetaRoutes } from "./routes/metas";
 
 const __dirname = path.dirname(fileURLToPath(import.meta.url));
 
-export function buildServer() {
+export function buildServer(prisma: PrismaClient = defaultPrisma) {
   const app = Fastify({ logger: true });
 
   app.register(fastifyStatic, {
@@ -20,6 +23,7 @@ export function buildServer() {
   // seguindo o BDD correspondente em docs/bdd/. Mantenha a lógica de domínio em
   // arquivos separados dentro de src/domain/, para permitir teste unitário sem
   // precisar do servidor HTTP rodando.
+  registerMetaRoutes(app, prisma);
 
   return app;
 }

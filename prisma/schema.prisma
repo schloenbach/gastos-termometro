@@ -1,0 +1,28 @@
+generator client {
+  provider = "prisma-client-js"
+}
+
+datasource db {
+  provider = "sqlite"
+  url      = env("DATABASE_URL")
+}
+
+// Meta de gastos definida para um mês/ano específico.
+model MetaMensal {
+  id        Int      @id @default(autoincrement())
+  mes       Int      // 1-12
+  ano       Int
+  valor     Float    // valor da meta em R$
+  createdAt DateTime @default(now())
+
+  @@unique([mes, ano])
+}
+
+// Gasto individual inserido pelo usuário.
+model Gasto {
+  id          Int      @id @default(autoincrement())
+  data        DateTime
+  valor       Float
+  descricao   String?
+  createdAt   DateTime @default(now())
+}

@@ -9,7 +9,52 @@
 <body>
   <main id="app">
     <h1>Termômetro de Meta de Gastos</h1>
-    <p><em>Tela a ser implementada pelo agente Dev, conforme docs/bdd/.</em></p>
+
+    <!-- Cenário: erro amigável quando a consulta ao termômetro falha -->
+    <section id="estado-erro" hidden>
+      <p class="mensagem-erro" id="mensagem-erro-texto">
+        Não foi possível carregar o status do termômetro. Tente novamente mais tarde.
+      </p>
+    </section>
+
+    <!-- Cenário: sem meta cadastrada para o mês corrente -->
+    <section id="estado-sem-meta" hidden>
+      <p>
+        Você ainda não cadastrou uma meta de gastos para este mês.
+        Cadastre uma meta para acompanhar seu termômetro de gastos.
+      </p>
+      <form id="form-cadastrar-meta">
+        <label for="input-valor-meta">Valor da meta (R$)</label>
+        <input
+          type="number"
+          id="input-valor-meta"
+          name="valor"
+          step="0.01"
+          min="0.01"
+          required
+        />
+        <button type="submit">Cadastrar meta</button>
+      </form>
+      <p class="mensagem-erro" id="mensagem-erro-cadastro-meta" hidden></p>
+    </section>
+
+    <!-- Cenário: tela completa com meta, total gasto, lista de gastos e termômetro -->
+    <section id="estado-dados" hidden>
+      <section id="resumo">
+        <p>Meta do mês: <strong id="valor-meta"></strong></p>
+        <p>Total gasto no mês: <strong id="total-gasto"></strong></p>
+      </section>
+
+      <section id="termometro-secao">
+        <div id="termometro-svg-container" aria-live="polite"></div>
+      </section>
+
+      <section id="lista-gastos-secao">
+        <h2>Gastos do mês</h2>
+        <ul id="lista-gastos"></ul>
+        <p id="lista-gastos-vazia" hidden>Nenhum gasto registrado neste mês.</p>
+      </section>
+    </section>
   </main>
   <script src="/app.js" type="module"></script>
 </body>

@@ -41,7 +41,14 @@ export function buildServer(
   return app;
 }
 
-if (import.meta.url === `file://${process.argv[1]}`) {
+// NOTA (correção de infraestrutura, fora do escopo de qualquer BDD): a
+// comparação original (`import.meta.url === "file://" + process.argv[1]`)
+// nunca é verdadeira no Windows, pois `process.argv[1]` usa `\` e não tem o
+// prefixo `file://`, então o servidor HTTP nunca era iniciado ao rodar
+// `npm run dev`/`tsx src/server.ts` diretamente nesse SO. Usar
+// `fileURLToPath` para normalizar ambos os lados antes de comparar resolve
+// isso em qualquer plataforma, sem alterar nenhum comportamento de negócio.
+if (process.argv[1] && fileURLToPath(import.meta.url) === path.resolve(process.argv[1])) {
   const app = buildServer();
   app.listen({ port: 3000 }, (err) => {
     if (err) {

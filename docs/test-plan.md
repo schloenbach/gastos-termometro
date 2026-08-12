@@ -1114,3 +1114,219 @@ ambiguidade nova introduzida por essas operações.
 (US01–US04) foi causada pelas suítes novas desta rodada (US05–US08).
 
 ---
+
+## US09 — Visualizar tela principal (roteiro de teste manual)
+
+**BDD fonte**: [`docs/bdd/visualizar-tela-principal.md`](./bdd/visualizar-tela-principal.md)
+**Escopo/regras de negócio**: [`docs/backlog/escopo-termometro-gastos.md`](./backlog/escopo-termometro-gastos.md), regra 4 (formato de datas) e critérios gerais de aceite
+**Código validado**: `public/index.html`, `public/app.js`, `public/style.css`, `src/server.ts` (serving estático via `@fastify/static`)
+**Produto de QA desta US**: roteiro de teste manual em [`tests/qa/manual/visualizar-tela-principal.roteiro-manual.md`](../tests/qa/manual/visualizar-tela-principal.roteiro-manual.md) — **não** há testes automatizados Vitest/Supertest para esta US (ver justificativa abaixo).
+
+### 0. Por que esta US não tem testes automatizados (limitação de stack)
+
+Todas as demais US deste projeto expõem uma **API HTTP**, testável de ponta a ponta com
+Vitest + Supertest (requisição HTTP → resposta JSON, sem necessidade de um DOM real). A US09 é
+diferente por natureza: é uma tela HTML/CSS/JS puro, sem framework, cujo comportamento observável
+(o que aparece na tela, em qual cor, com qual atributo de acessibilidade) só existe depois que um
+**navegador real** baixa `index.html`, executa `app.js` como módulo ES e manipula o DOM. O
+projeto, por decisão de escopo explícita em `CLAUDE.md` ("Frontend: HTML + CSS + JS puro (sem
+framework), servido como estático pelo Fastify"), não inclui nenhuma dependência de teste de UI
+em navegador (ex.: Playwright, Testing Library + jsdom, Cypress) — `package.json` só tem Vitest e
+Supertest como dependências de teste, ambos inadequados para asserção de DOM renderizado ou de
+CSS computado.
+
+Seria tecnicamente possível escrever testes unitários "de função pura" para as funções exportadas
+de `app.js` (`formatarMoeda`, `buildTermometroSvg`, `formatarItemGasto`) usando Vitest puro, sem
+DOM — e essas funções já são projetadas para isso (comentários no próprio código: "Função pura...
+para ser testável de forma isolada"). Esse tipo de teste, no entanto, cobriria apenas a lógica de
+formatação/montagem de string, não o comportamento fim-a-fim que o BDD desta US realmente
+descreve (o que aparece na tela, em qual dos 3 estados mutuamente exclusivos, reagindo a que
+resposta de API) — por isso o produto de QA escolhido aqui é o roteiro manual, que cobre o
+comportamento real de ponta a ponta, e não uma suíte parcial que daria uma falsa sensação de
+cobertura completa desta US.
+
+**Classificação de risco desta lacuna de automação**: **Médio**. Justificativa:
+
+- **Fator que reduz o risco**: a lógica de negócio mais sensível a erro silencioso (a fórmula do
+  termômetro, os limiares de cor, o pertencimento de gasto a mês/ano, o formato `dd/mm/aaaa`) já
+  vive inteiramente no backend (US01–US04) e já está coberta por testes automatizados extensivos
+  (ver seções anteriores deste documento). A tela apenas **exibe** o que a API já calculou — não
+  há cálculo próprio de risco alto do lado do cliente, exceto o preenchimento visual do SVG
+  (função pura, de baixa complexidade, já revisada por leitura de código nesta rodada).
+- **Fator que aumenta o risco**: por não haver nenhuma automação, qualquer regressão visual ou de
+  fluxo introduzida por uma futura alteração em `app.js`/`index.html`/`style.css` (ex.: um
+  refactor que troque a ordem de checagem dos 3 estados, ou que quebre a limpeza de `hidden` entre
+  eles) só será percebida se **alguém rodar manualmente** este roteiro — não há rede de segurança
+  de CI para esta camada. Como a tela principal é a entrega visual final do produto (a única
+  camada que o usuário de fato vê), um defeito aqui é o mais visível de todos para o usuário
+  final, mesmo sendo o menos provável estatisticamente de ocorrer.
+- **Recomendação de produto (não bloqueante)**: se o projeto crescer além do piloto atual (ex.:
+  mais estados de tela, seletor de mês em versão futura), vale reavaliar a inclusão de uma
+  dependência de teste de UI em navegador (ex.: Playwright) para pelo menos os 3 fluxos
+  mutuamente exclusivos desta US. Não é necessário agora, dado o tamanho pequeno da tela e a
+  natureza de piloto do projeto.
+
+### 1. Resumo: implementado vs. BDD
+
+O BDD desta US descreve 5 cenários. Todos os 5 estão implementados, sem divergência:
+
+| Cenário BDD | Implementado? | Onde |
+|---|---|---|
+| Tela completa (meta, total, lista de gastos, termômetro) quando há meta e gastos | Sim | `carregarTelaPrincipal` busca `/api/termometro` + `/api/gastos` e popula `#estado-dados` |
+| Estado "sem meta" (CTA, sem termômetro, sem erro) | Sim | `termometro.status === "sem_meta"` → `showOnly(elements, "sem_meta")`, retorna antes de buscar gastos ou desenhar o SVG |
+| Mensagem de erro amigável quando a consulta ao termômetro falha | Sim | `catch` em torno de `fetchJson("/api/termometro")` e de `fetchJson("/api/gastos")` → `showOnly(elements, "erro")` em ambos os casos |
+| Data com zero à esquerda exibida exatamente como a API entrega, sem manipulação própria da tela | Sim | `formatarItemGasto` usa `gasto.data` diretamente, sem nenhum parsing/formatação de data no frontend |
+| Tela exibe por padrão o mês corrente, sem seletor de mês | Sim | `fetchJson("/api/termometro")` e `fetchJson("/api/gastos")` são chamados sem query string; `index.html` não tem nenhum controle de navegação entre meses |
+
+**Funcionalidade implementada além do BDD literal (não é divergência, é uma decisão de
+implementação razoável do dev para tornar o estado "sem_meta" utilizável)**: o BDD descreve
+apenas que a tela deve exibir "uma chamada para ação convidando o usuário a cadastrar uma meta" no
+estado sem_meta, sem especificar se essa CTA é um link, um texto informativo ou um formulário
+funcional. O dev implementou um formulário funcional completo (`cadastrarMetaMesCorrente`, via
+`POST /api/metas`) com validação de erro própria. Isso **não contradiz** o BDD (a CTA existe e
+convida o cadastro), mas estende o comportamento para além do que está literalmente escrito. Por
+isso o roteiro manual (seção 3.3–3.4) testa esse formulário como parte da cobertura desta US,
+tratando-o como comportamento a validar, não como requisito re-derivado do BDD.
+
+Nenhuma divergência entre BDD e código foi encontrada. Um **achado de comportamento** (não um
+bug bloqueante) foi identificado durante a validação exploratória via `curl` desta rodada — ver
+seção 2.
+
+### 2. Achado da validação exploratória (curl + leitura de código)
+
+Antes de finalizar o roteiro manual, o QA validou via `curl` (sem navegador) que os dados
+consumidos pela tela estão corretos, criando e removendo temporariamente meta e gastos de teste
+no mês corrente (08/2026) e confirmando, a cada passo, os valores retornados por
+`GET /api/termometro` e `GET /api/gastos`:
+
+- `percentualMesDecorrido` para o dia 12/08/2026 (mês de 31 dias) = `38.7`, exatamente conforme a
+  fórmula da regra de negócio 3 (`12 ÷ 31 × 100`, arredondado a 1 casa).
+- Com meta de R$ 1.000,00, um total gasto de R$ 300,00 (30%) produziu `diferenca = -8.7` e
+  `status: "verde"`; R$ 450,00 (45%) produziu `diferenca = 6.3` e `status: "amarelo"`; R$ 700,00
+  (70%) produziu `diferenca = 31.3` e `status: "vermelho"` — todos consistentes com os limiares já
+  testados automaticamente na US03.
+- Um gasto cadastrado com `data: "2026-08-01"` foi retornado por `GET /api/gastos` como
+  `"01/08/2026"` (zero à esquerda, sem timestamp) — confirmando que a tela não precisa (e não
+  faz) nenhuma manipulação própria de formato de data, conforme a nota do BDD e a regra de
+  negócio 4 do escopo.
+- A listagem retornou os gastos ordenados do mais recente para o mais antigo, consistente com a
+  US04.
+
+**Achado (comportamento observado, registrado como observação de qualidade, não como bug
+bloqueante)**: ao testar o formulário de cadastro de meta do estado "sem_meta" com um valor
+inválido (`0` ou negativo) diretamente via `POST /api/metas`, o corpo de erro retornado pela API
+é:
+```json
+{"error":"validation_error","message":"Dados inválidos para definir a meta.","details":[{"field":"valor","message":"valor deve ser um número positivo maior que zero"}]}
+```
+A função `cadastrarMetaMesCorrente` em `app.js` exibe apenas `body?.message` (o texto genérico
+"Dados inválidos para definir a meta."), e **não** itera `body.details` para mostrar a mensagem
+específica do campo ("valor deve ser um número positivo maior que zero"). O usuário vê que algo
+deu errado, mas não vê exatamente por quê. O BDD desta US não especifica o conteúdo exato da
+mensagem de erro do formulário (só descreve a mensagem de erro da consulta ao termômetro, um
+cenário diferente), então isso é registrado como um **gap de especificação**, não como defeito:
+não há requisito BDD que a mensagem deva incluir o detalhe de campo, então a implementação atual
+não o viola. Fica documentado para eventual refinamento futuro do PM/dev, e o roteiro manual
+(passo 3.4.4) instrui o executor a verificar apenas que "alguma mensagem de erro aparece", sem
+exigir o texto específico.
+
+**Achado adicional de usabilidade (também não é bug)**: o campo de valor do formulário
+(`<input type="number" min="0.01" required>`) tem validação nativa do HTML5, que impede o
+navegador de sequer enviar o formulário com valor `0` ou negativo — a chamada a
+`cadastrarMetaMesCorrente` (e, portanto, o código de tratamento de erro descrito acima) só é
+alcançada na prática se o usuário contornar essa validação nativa (ex.: editando o atributo `min`
+via DevTools) ou se um cliente não-navegador chamar a função diretamente. Isso significa que, no
+fluxo real de uso mais comum (usuário digitando no formulário em um navegador padrão), o
+comportamento de erro documentado acima é **efetivamente inatingível** — o que é, na prática, uma
+proteção adicional (dupla validação: nativa do HTML5 e da API), não um problema. Documentado no
+roteiro manual (passo 3.4.2–3.4.3) como uma nuance de execução: o testador precisa contornar
+deliberadamente a validação nativa para exercitar o caminho de erro da aplicação.
+
+### 3. Classificação dos testes necessários por tipo (no roteiro manual)
+
+#### Funcional (caminho feliz)
+
+Passos 2.1–2.3 (tela completa nas 3 cores), passo 3.3 (cadastro de meta válido pelo formulário) e
+seção 5 (mês corrente por padrão, sem seletor) do roteiro manual. Risco: **Baixo** — a lógica de
+cálculo por trás já está exaustivamente testada de forma automatizada (US01–US04); o que resta
+verificar manualmente é apenas se a tela "liga os pontos" corretamente (chama a API certa, no
+estado certo, mostra o dado certo no lugar certo).
+
+#### Negação/erro
+
+Passos 3.4 (formulário de meta com valor `0`/negativo) e seção 4 (falha de `/api/termometro` e de
+`/api/gastos`) do roteiro manual. Risco: **Médio** — é o tipo de cenário mais fácil de "esquecer"
+de testar manualmente (ninguém bloqueia sua própria conexão de rede por acidente durante o
+desenvolvimento normal), mas é exatamente o cenário que, se quebrado, deixaria o usuário com uma
+tela em branco, travada, ou com um erro JS cru estampado — a pior experiência possível para uma
+US cujo objetivo é justamente dar clareza visual ao usuário.
+
+#### Exploratório/limite
+
+Passo 2.3 Variação B (meta exatamente 100% e acima de 100%, confirmando que o preenchimento visual
+do SVG é limitado a 100% mesmo com a meta ultrapassada) e passo 2.1 (borda de zero à esquerda em
+datas de um dígito). Risco: **Médio** — o `Math.min(100, Math.max(0, percentualMetaGasta))` em
+`buildTermometroSvg` é a única lógica de "cálculo" que vive genuinamente no frontend (toda a
+matemática do termômetro em si vem pronta da API); um erro aqui produziria um SVG visualmente
+incorreto (coluna "vazando" do desenho) sem nenhum erro técnico associado — vale a pena confirmar
+manualmente pelo menos uma vez.
+
+#### Regressão
+
+Não há suíte automatizada de regressão para esta US (ver seção 0). O roteiro manual funciona como
+"checklist de regressão manual" a ser reexecutado sempre que qualquer uma das regras abaixo for
+alterada:
+
+| Regra sensível | O que pode impactar se mudar |
+|---|---|
+| Os 3 estados de tela (`#estado-erro`, `#estado-sem-meta`, `#estado-dados`) são mutuamente exclusivos, controlados só por `showOnly` | Se um refactor futuro permitir dois estados visíveis simultaneamente (ex.: esquecer de ocultar um deles em algum `catch`), o usuário veria uma combinação incoerente (ex.: mensagem de erro E dados desatualizados ao mesmo tempo) — só percebido reexecutando o roteiro manual, seção 2–4. |
+| A tela nunca formata/parseia a própria data — sempre exibe `gasto.data` como recebido | Se alguém "corrigir" isso adicionando um `new Date(gasto.data)` no frontend (achando que está ajudando), quebraria silenciosamente com o formato `dd/mm/aaaa` (que não é parseável nativamente por `Date` em todos os navegadores/locales) — roteiro manual, passo 2.1, item de verificação de data. |
+| `buildTermometroSvg` limita o preenchimento visual a 0–100% mesmo com `percentualMetaGasta` acima de 100 | Se essa limitação for removida, o SVG poderia desenhar um retângulo maior que o próprio tubo do termômetro — roteiro manual, passo 2.3 Variação B. |
+| Chamadas às APIs sempre sem `mes`/`ano` na query string | Base do requisito "sem seletor de mês nesta versão"; se uma futura US de seletor de mês for adicionada sem atualizar este roteiro, a seção 5 precisa ser revista. |
+| Contrato de resposta de `GET /api/termometro` e `GET /api/gastos` (campos consumidos pela tela: `status`, `valorMeta`, `totalGasto`, `percentualMetaGasta`, `gastos[].data/valor/descricao`) | Qualquer alteração de campo nesses dois endpoints (feita por uma futura mudança na US01–US04) quebra a tela silenciosamente — a API responderia 200 normalmente, mas a tela mostraria `undefined`/`NaN`/"R$ NaN" em algum lugar. Este é o ponto de maior valor de reexecutar o roteiro manual após qualquer mudança de contrato de API. |
+
+### 4. Decisão sobre automação de regressão
+
+**Decisão: não são necessários testes de regressão automatizados para esta US agora**, apesar de
+ela ser a entrega visual final do produto, pelos seguintes motivos:
+
+1. A stack de teste do projeto (Vitest + Supertest) não tem, por decisão de escopo do piloto,
+   nenhuma ferramenta de automação de UI em navegador. Introduzir uma (ex.: Playwright) só para
+   esta única US seria desproporcional ao tamanho do piloto atual e ao tamanho da própria tela
+   (3 estados simples, sem lógica de negócio própria relevante).
+2. A lógica de maior risco (fórmula do termômetro, limiares de cor, formato de data,
+   pertencimento de gasto a mês/ano) já vive no backend e já está coberta por testes automatizados
+   robustos nas seções US01–US04 deste documento — a tela é, em essência, uma camada de
+   apresentação fina sobre dados já validados.
+3. O roteiro manual desta seção cobre os 5 cenários do BDD de forma executável e rastreável, e
+   pode ser reexecutado a qualquer momento por um humano em poucos minutos — é uma rede de
+   segurança suficiente para o tamanho e a criticidade atual desta US, dado o contexto de piloto.
+
+Se o produto crescer (mais estados de tela, mais interatividade), a recomendação registrada na
+seção 0 (avaliar Playwright ou equivalente) deve ser revisitada.
+
+### 5. Estrutura do produto de QA criado
+
+```
+tests/qa/manual/visualizar-tela-principal.roteiro-manual.md   (roteiro de teste manual, 8 seções,
+                                                                 22 itens no checklist final)
+```
+
+Nenhum arquivo `.test.ts` foi criado para esta US, por decisão explícita registrada na seção 0.
+
+### 6. Resultado da execução
+
+`npm test` não é aplicável a esta US (nenhum teste automatizado foi criado; a suíte completa do
+repositório continua com os mesmos 199 testes, todos passando, sem nenhuma alteração). A
+validação exploratória via `curl` realizada pelo QA nesta rodada (seção 2) confirmou que os dados
+consumidos pela tela estão corretos e consistentes com US01–US04, sem nenhum defeito real
+encontrado — apenas os dois achados de comportamento (mensagem de erro genérica no formulário de
+meta; validação nativa do HTML5 tornando o caminho de erro da aplicação de difícil alcance no uso
+normal) documentados na seção 2, ambos classificados como gap de especificação/observação de
+qualidade, não como bugs bloqueantes. O roteiro manual completo (`tests/qa/manual/
+visualizar-tela-principal.roteiro-manual.md`) ainda precisa ser executado por um humano em um
+navegador real para validação visual/de acessibilidade final (cores do SVG, `aria-label`,
+responsividade, ausência de erros de console) — isso está fora do que o agente QA consegue
+confirmar por leitura de código e `curl`.
+
+---

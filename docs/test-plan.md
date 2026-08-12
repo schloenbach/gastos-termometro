@@ -500,3 +500,84 @@ não constituem um gap não resolvido — apenas uma decisão de produto já tom
 registrada, agora também coberta por teste exploratório do QA.
 
 ---
+
+## US04 — Listar gastos de um mês/ano
+
+**BDD fonte**: [`docs/bdd/listar-gastos-mes.md`](./bdd/listar-gastos-mes.md)
+**Escopo/regras de negócio**: [`docs/backlog/escopo-termometro-gastos.md`](./backlog/escopo-termometro-gastos.md), regra 2 (Gastos, "Consultas por mês/ano") e regra 4 (formato de datas)
+**Código validado**: `src/domain/gastos-lista.ts`, `src/domain/mes-ano.ts`, `src/routes/gastos.ts`
+**Testes do dev (não duplicados aqui)**: `tests/unit/listar-gastos-mes.test.ts` (API via Supertest,
+cobrindo os 4 cenários literais do BDD)
+
+> **Nota**: esta seção preenche uma lacuna de QA formal identificada durante a criação das
+> seções de US05–US08 — a US04 já estava implementada e testada pelo dev, mas ainda não tinha
+> seção própria neste documento. Segue o mesmo padrão das demais seções.
+
+### 1. Resumo: implementado vs. BDD
+
+O endpoint `GET /api/gastos` implementa integralmente os 4 cenários do BDD: mês/ano padrão
+(corrente) quando omitido, listagem de mês anterior informado explicitamente (incluindo
+lançamentos retroativos), lista vazia quando não há gastos, e isolamento de gastos de outros
+meses. A resolução de mês/ano (`resolveMesAnoReferencia`) é compartilhada com o termômetro
+(US03) via `src/domain/mes-ano.ts`, o que já foi validado extensivamente na seção de US03.
+
+**Divergência conhecida e já decidida (não é bug nem gap de QA)**: mesma observação já
+registrada em US01/US03 — não há validação de faixa numérica de `ano` (2000 a ano atual + 5)
+nesta consulta, por ser a mesma função de resolução compartilhada. Não é reaberto aqui.
+
+Nenhuma divergência entre BDD e código foi encontrada, e nenhum defeito real foi identificado
+nesta US.
+
+### 2. Classificação dos testes por tipo
+
+#### Funcional (caminho feliz)
+
+Cobertos integralmente por `tests/unit/listar-gastos-mes.test.ts`, incluindo a ordenação por
+data mais recente e o formato `dd/mm/aaaa` na resposta. Risco: **Baixo**.
+
+#### Negação/erro
+
+O BDD desta US não nomeia nenhum cenário de erro HTTP literal (o "limite" descrito é lista
+vazia, um estado de negócio válido, não um erro). A validação de `mes`/`ano` malformados já é
+coberta pela suíte de negação da US03 (`tests/qa/negacao/visualizar-termometro.negacao.test.ts`),
+já que ambos os endpoints reaproveitam `resolveMesAnoReferencia`. Risco: **Baixo** — não foi
+criada uma suíte de negação dedicada à US04, para não duplicar exatamente os mesmos casos já
+cobertos pela US03 sobre a mesma função de validação.
+
+#### Exploratório/limite
+
+Já coberto pela suíte exploratória de US08 (`tests/qa/exploratorio/remover-meta-mensal.exploratorio.test.ts`)
+e de US05/US06/US07, que consultam `GET /api/gastos` como parte da verificação de integração
+ponta a ponta (edição/remoção refletindo corretamente na listagem). Não foi criada uma suíte
+exploratória isolada para a US04 além dessas.
+
+#### Regressão
+
+| Regra sensível | O que pode impactar se mudar |
+|---|---|
+| Pertencimento do gasto ao mês/ano derivado da própria `data` (não de uma coluna própria) | Base de "gastos de outros meses não aparecem misturados" — já coberta como regra sensível na US02/US03, e reexercitada nas suítes de integração das US05–US08 desta rodada. |
+| Ordenação por data mais recente e formato `dd/mm/aaaa` na resposta | Consumido pela tela principal (US09). Coberto por `tests/unit/listar-gastos-mes.test.ts`. |
+
+### 3. Decisão sobre automação de regressão
+
+**Decisão: não foi criada uma suíte de regressão dedicada à US04 nesta rodada.** Os testes do
+dev já cobrem os 4 cenários do BDD com boa qualidade, a validação de mês/ano é 100%
+compartilhada e já travada pela suíte de regressão/negação da US03, e todas as novas suítes de
+integração das US05–US08 (nesta mesma rodada de QA) exercitam `GET /api/gastos` como parte da
+verificação "editar/remover reflete corretamente na listagem". Criar uma suíte adicional
+dedicada só à US04 duplicaria cobertura já existente sem agregar valor de risco proporcional —
+é o tipo de US pequena para a qual o processo explicitamente permite não criar uma suíte de
+regressão isolada.
+
+### 4. Estrutura dos testes de QA criados
+
+Nenhum arquivo novo dedicado à US04 nesta rodada — cobertura via suítes de US03 (mês/ano
+compartilhado) e das integrações ponta a ponta das US05–US08 (ver seções abaixo).
+
+### 5. Resultado da execução
+
+Nenhuma regressão observada em `tests/unit/listar-gastos-mes.test.ts` durante toda a rodada de
+QA das US05–US08 (ver seção "Resultado da execução" de cada uma abaixo, e o resumo consolidado
+ao final deste documento).
+
+---

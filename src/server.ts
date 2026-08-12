@@ -35,7 +35,7 @@ export function buildServer(
   // arquivos separados dentro de src/domain/, para permitir teste unitário sem
   // precisar do servidor HTTP rodando.
   registerMetaRoutes(app, prisma);
-  registerGastoRoutes(app, prisma);
+  registerGastoRoutes(app, prisma, referenceDate);
   registerTermometroRoutes(app, prisma, referenceDate);
 
   return app;

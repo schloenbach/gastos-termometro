@@ -1,102 +1,20 @@
 import type { PrismaClient } from "@prisma/client";
+import {
+  resolveMesAnoReferencia,
+  type MesAnoRawQuery,
+  type MesAnoValidationError,
+  type ResolveMesAnoReferenciaResult,
+} from "./mes-ano";
 
-export interface ValidationError {
-  field: "mes" | "ano";
-  message: string;
-}
-
-/**
- * Dados brutos recebidos na query string da consulta de termômetro, ainda
- * não validados (por isso os campos são `unknown`). Query params do Fastify
- * chegam tipicamente como string, mas aceitamos number também para permitir
- * chamadas diretas da camada de domínio a partir de outros pontos internos.
- */
-export interface TermometroRawQuery {
-  mes?: unknown;
-  ano?: unknown;
-}
-
-/**
- * Converte um valor bruto (string ou number) em um inteiro, ou retorna null
- * se o valor não representar um inteiro válido.
- */
-function toInteger(value: unknown): number | null {
-  if (typeof value === "number") {
-    return Number.isInteger(value) ? value : null;
-  }
-  if (typeof value === "string" && /^-?\d+$/.test(value.trim())) {
-    return Number.parseInt(value.trim(), 10);
-  }
-  return null;
-}
-
-export type ResolveTermometroReferenciaResult =
-  | { valid: true; mes: number; ano: number }
-  | { valid: false; errors: ValidationError[] };
-
-/**
- * Resolve o mês/ano de referência da consulta a partir dos parâmetros brutos
- * da query string, seguindo as regras descritas em
- * `docs/backlog/escopo-termometro-gastos.md` (regra 2, "Consultas por
- * mês/ano", e regra 3):
- * - `mes` e `ano` são opcionais, mas devem ser informados juntos ou ambos
- *   omitidos (não faz sentido informar só um dos dois).
- * - Quando omitidos, assume-se o mês/ano corrente (derivado de `referenceDate`).
- * - Quando informados, `mes` deve ser um inteiro entre 1 e 12, e `ano` deve
- *   ser um número inteiro válido.
- */
-export function resolveTermometroReferencia(
-  raw: TermometroRawQuery,
-  referenceDate: Date = new Date()
-): ResolveTermometroReferenciaResult {
-  const mesProvided = raw.mes !== undefined && raw.mes !== null && raw.mes !== "";
-  const anoProvided = raw.ano !== undefined && raw.ano !== null && raw.ano !== "";
-
-  // cenário (regra de validação, ver escopo regra 2/3): mes e ano devem ser
-  // informados em conjunto ou ambos omitidos, nunca só um dos dois.
-  if (mesProvided !== anoProvided) {
-    return {
-      valid: false,
-      errors: [
-        {
-          field: mesProvided ? "ano" : "mes",
-          message: "mes e ano devem ser informados juntos ou ambos omitidos",
-        },
-      ],
-    };
-  }
-
-  if (!mesProvided && !anoProvided) {
-    // cenário: consultar sem informar mês/ano assume o mês/ano corrente
-    // como referência.
-    return {
-      valid: true,
-      mes: referenceDate.getUTCMonth() + 1,
-      ano: referenceDate.getUTCFullYear(),
-    };
-  }
-
-  const errors: ValidationError[] = [];
-  const mes = toInteger(raw.mes);
-  const ano = toInteger(raw.ano);
-
-  if (mes === null || mes < 1 || mes > 12) {
-    errors.push({ field: "mes", message: "mes deve ser um número inteiro entre 1 e 12" });
-  }
-
-  if (ano === null) {
-    errors.push({
-      field: "ano",
-      message: "ano deve ser um número inteiro",
-    });
-  }
-
-  if (errors.length > 0) {
-    return { valid: false, errors };
-  }
-
-  return { valid: true, mes: mes as number, ano: ano as number };
-}
+// A resolução de mês/ano de referência (validação de `mes`/`ano` opcionais,
+// com default para o mês/ano corrente) é compartilhada com a listagem de
+// gastos (US04) — ver src/domain/mes-ano.ts. Os aliases abaixo preservam a
+// API pública original deste módulo (usada por src/routes/termometro.ts e
+// pelos testes existentes) sem duplicar a lógica.
+export type ValidationError = MesAnoValidationError;
+export type TermometroRawQuery = MesAnoRawQuery;
+export type ResolveTermometroReferenciaResult = ResolveMesAnoReferenciaResult;
+export const resolveTermometroReferencia = resolveMesAnoReferencia;
 
 /**
  * Calcula o percentual do mês/ano de referência já decorrido, comparando-o

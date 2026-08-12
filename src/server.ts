@@ -6,10 +6,20 @@ import type { PrismaClient } from "@prisma/client";
 import { prisma as defaultPrisma } from "./domain/prisma";
 import { registerMetaRoutes } from "./routes/metas";
 import { registerGastoRoutes } from "./routes/gastos";
+import { registerTermometroRoutes } from "./routes/termometro";
 
 const __dirname = path.dirname(fileURLToPath(import.meta.url));
 
-export function buildServer(prisma: PrismaClient = defaultPrisma) {
+/**
+ * `referenceDate` representa a data/hora atual do servidor, usada pela rota
+ * de termômetro (US03). É uma função (não um `Date` fixo) para sempre
+ * refletir o "agora" real em produção, mas pode ser injetada em testes para
+ * tornar determinísticos os cálculos que dependem do dia/mês corrente.
+ */
+export function buildServer(
+  prisma: PrismaClient = defaultPrisma,
+  referenceDate: () => Date = () => new Date()
+) {
   const app = Fastify({ logger: true });
 
   app.register(fastifyStatic, {
@@ -26,6 +36,7 @@ export function buildServer(prisma: PrismaClient = defaultPrisma) {
   // precisar do servidor HTTP rodando.
   registerMetaRoutes(app, prisma);
   registerGastoRoutes(app, prisma);
+  registerTermometroRoutes(app, prisma, referenceDate);
 
   return app;
 }

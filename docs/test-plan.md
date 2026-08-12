@@ -326,3 +326,177 @@ validação, reportado para correção futura do time de Dev.
 atual os trata de forma diferente (`""` persistida vs. `null`).
 
 ---
+
+## US03 — Visualizar status do termômetro de um mês/ano
+
+**BDD fonte**: [`docs/bdd/visualizar-termometro.md`](./bdd/visualizar-termometro.md)
+**Escopo/regras de negócio**: [`docs/backlog/escopo-termometro-gastos.md`](./backlog/escopo-termometro-gastos.md), regra 3 (Cálculo do status do termômetro)
+**Código validado**: `src/domain/termometro.ts`, `src/routes/termometro.ts`, `src/server.ts`
+**Testes do dev (não duplicados aqui)**: `tests/unit/termometro-calculo.test.ts` (validação e
+fórmulas puras: `resolveTermometroReferencia`, `calcularPercentualMesDecorrido`,
+`classificarStatus`), `tests/unit/visualizar-termometro.test.ts` (API via Supertest, cobrindo os
+5 cenários literais do BDD + 2 casos de validação de `mes`/`ano`)
+
+### 1. Resumo: implementado vs. BDD
+
+O endpoint `GET /api/termometro` implementa integralmente os 5 cenários do BDD:
+
+| Cenário BDD | Implementado? | Onde |
+|---|---|---|
+| Status verde do mês corrente, sem informar mês/ano (padrão) | Sim | `resolveTermometroReferencia` assume mês/ano corrente quando ambos omitidos |
+| Status amarelo no limite exato de tolerância (diferença == 15) | Sim | `classificarStatus`: `0 < diferenca <= 15` → amarelo |
+| Status vermelho quando a meta é 100% consumida, mesmo com diferença ≤ 0 | Sim | `classificarStatus`: `percentualMetaGasta >= 100` tem prioridade sobre o cálculo de diferença |
+| Gasto retroativo conta no termômetro do mês da sua `data`, não do mês corrente | Sim | `getTermometro` agrega gastos por intervalo `[inicioDoMes, inicioDoMesSeguinte)` derivado do `mes`/`ano` de referência, nunca da data da requisição |
+| Estado "sem_meta" quando não há meta cadastrada (HTTP 200, sem cálculo de percentuais) | Sim | `getTermometro` retorna `{ kind: "sem_meta" }` antes de calcular qualquer percentual; rota responde 200 com `{ mes, ano, status: "sem_meta" }` |
+
+A fórmula do status (núcleo de valor do produto) foi implementada exatamente como descrita na
+regra de negócio 3, incluindo as duas extensões não cobertas por cenário BDD explícito, mas
+descritas em prosa no escopo: `% do mês decorrido` = 100% para mês/ano de referência anterior
+ao corrente, e 0% para mês/ano de referência posterior (futuro). Ambas são exercitadas por
+`tests/unit/termometro-calculo.test.ts`.
+
+**Divergência conhecida e já decidida (não é bug nem gap de QA)**: assim como em US01, a
+validação de faixa numérica de `ano` (2000 a ano atual + 5, mencionada no documento de escopo)
+foi deliberadamente **não implementada** em `resolveTermometroReferencia` — apenas a estrutura
+(`ano` deve ser um inteiro) é validada, e `mes` continua validado no intervalo 1–12. O usuário
+confirmou explicitamente que essa é uma decisão de produto válida para esta versão. A suíte de
+negação do QA (`tests/qa/negacao/visualizar-termometro.negacao.test.ts`) documenta esse
+comportamento como rede de segurança, não como defeito.
+
+Nenhuma outra divergência entre BDD e código foi encontrada, e **nenhum defeito real** foi
+identificado nesta US durante a exploração da fórmula do termômetro (ver seção 2).
+
+### 2. Classificação dos testes por tipo
+
+#### Funcional (caminho feliz)
+
+Cobertos integralmente pelos testes do dev em `tests/unit/visualizar-termometro.test.ts` (via
+API/Supertest, um teste por cenário do BDD) e `tests/unit/termometro-calculo.test.ts` (funções
+puras). A suíte de regressão do QA (`tests/qa/regressao/`) complementa validando o **contrato de
+resposta** nos três formatos possíveis (sucesso com meta, `sem_meta`, erro 422), sem repetir os
+asserts de valor/fórmula já feitos pelo dev.
+
+- Risco: **Baixo** para a cobertura funcional em si (já testada em 2 camadas pelo dev), mas ver
+  abaixo o risco elevado atribuído especificamente à **fórmula de cálculo**.
+
+#### Negação/erro
+
+O BDD desta US **não nomeia nenhum cenário de erro HTTP literal** — o único "estado de risco"
+descrito (`sem_meta`) é explicitamente um estado de negócio, não um erro. Os testes do dev já
+cobrem, a nível de API, `mes` informado sem `ano` e `mes` fora de 1–12; a nível de domínio,
+cobrem também `ano` não-inteiro ("abc") e `mes`/`ano` como string numérica. A suíte
+`tests/qa/negacao/visualizar-termometro.negacao.test.ts` complementa com casos derivados
+diretamente do código de validação (`resolveTermometroReferencia`) e do formato de query string
+HTTP, não exercitados literalmente pelo dev:
+
+- `mes`/`ano` como string não numérica (`"abc"`, `"xyz"`) individualmente;
+- `mes`/`ano` decimal/fracionário (`"8.5"`, `"2026.5"`) — rejeitados por falha estrutural (não
+  são inteiros), independentemente de qualquer faixa;
+- `ano` informado sem `mes` a nível de API (o dev só cobre esse caso a nível de domínio/unitário);
+- `mes` na borda inferior inválida (`0`), negativo (`-1`) e absurdamente grande (`999999999`) —
+  todos rejeitados com 422, campo `mes`;
+- `ano` negativo (`-2026`) e absurdamente grande (`99999999999`) — **aceitos** (200), por conta
+  da decisão de produto já registrada na seção 1 (sem validação de faixa de `ano`). Documentado
+  explicitamente como comportamento esperado, não como falha de teste nem como bug.
+
+- Risco: **Médio** — entradas malformadas de query string (campo esquecido, formato numérico
+  errado) são o erro mais comum vindo de um cliente HTTP real ou de uma futura tela com seletor
+  de mês (US09); vale manter rede de segurança automatizada, especialmente para não confundir
+  "estrutura inválida" (sempre rejeitada) com "fora de faixa de negócio" (não validado, por
+  decisão de produto).
+
+#### Exploratório/limite
+
+O BDD cobre a borda exata do limiar amarelo/vermelho (diferença == 15) e o caso de meta 100%
+consumida via o cenário "último dia do mês corrente". A suíte
+`tests/qa/exploratorio/visualizar-termometro.exploratorio.test.ts` explora combinações de valor
+da **fórmula do termômetro** (o núcleo de valor do produto, por isso tratado com risco mais alto
+nesta US) não cobertas literalmente pelo BDD nem pelo dev:
+
+- confirmação de que o status vermelho por "meta 100% consumida com diferença ≤ 0" também ocorre
+  pelo caminho de código de um **mês passado encerrado** (`chaveReferencia < chaveCorrente`), não
+  apenas pelo caminho já testado pelo dev (último dia do mês corrente,
+  `chaveReferencia === chaveCorrente`). Resultado observado: comportamento idêntico nos dois
+  caminhos de código, como esperado. A análise da fórmula também mostra, matematicamente, que
+  `diferença <= 0` só pode coexistir com `percentualMetaGasta >= 100` no ponto exato em que os
+  dois percentuais são iguais a 100 (já que `% do mês decorrido` nunca ultrapassa 100) — não há
+  como um "ritmo muito favorável" (diferença bem negativa) coexistir com meta estourada;
+- arredondamento de um percentual com dízima periódica (gasto = 100 sobre meta = 300 → 33.333...%
+  → arredonda para `33.3`, sem resíduo de ponto flutuante visível na resposta da API);
+- soma correta de **múltiplos gastos** do mesmo mês/ano compondo o `totalGasto` e o
+  `percentualMetaGasta` (os testes do dev sempre usam um único gasto por cenário);
+- `mes`/`ano` enviados como string vazia explícita (`?mes=&ano=`) na query string — hipótese
+  confirmada de que são tratados como "omitidos" (por causa da checagem `!== ""` em
+  `resolveTermometroReferencia`), caindo no padrão de mês/ano corrente, e não rejeitados como
+  "faltando" nem como formato inválido.
+
+- Risco: **Alto** para a fórmula de cálculo em si (é o núcleo de valor do produto — qualquer erro
+  sutil aqui produz um status de termômetro incorreto sem nenhum sintoma óbvio de falha, já que
+  a API sempre responde 200 com números plausíveis). **Baixo** para o caso de string vazia na
+  query, que é uma curiosidade de parsing de HTTP sem impacto de negócio relevante hoje.
+
+#### Regressão
+
+Regras de negócio "sensíveis" desta US, que se mudarem devem disparar reexecução obrigatória de
+`tests/qa/regressao/visualizar-termometro.regressao.test.ts`,
+`tests/unit/visualizar-termometro.test.ts` e `tests/unit/termometro-calculo.test.ts`:
+
+| Regra sensível | O que pode impactar se mudar |
+|---|---|
+| Fórmula de `% da meta gasta`, `% do mês decorrido` e `diferença`, e os limiares de status (verde/amarelo/vermelho, incluindo o limiar fixo de 15 pontos percentuais e a prioridade de `percentualMetaGasta >= 100` sobre a diferença) | É o núcleo de valor do produto. Qualquer ajuste (ex.: mudar o limiar de tolerância, trocar `>=` por `>`, inverter a prioridade das condições) muda silenciosamente o status exibido ao usuário sem gerar nenhum erro técnico — só teste automatizado pega essa regressão. |
+| Pertencimento do gasto ao mês/ano de referência derivado da própria `data` do gasto (não da requisição) | Já é uma regra sensível herdada da US02; aqui ela é a base do cenário "gasto retroativo conta no termômetro do mês certo". Se a agregação passar a usar outro critério (ex.: `createdAt`), o termômetro de meses passados ficaria incorreto silenciosamente. |
+| Extensões de `% do mês decorrido` para mês passado (100%) e mês futuro (0%) | Não têm cenário BDD literal — foram decisões de produto documentadas em prosa no escopo. Se alguém "corrigir" esses valores sem entender a decisão original, o cálculo de `diferença` para consultas de meses não-correntes ficaria incoerente. |
+| Estado `sem_meta` retornado com HTTP 200 (não 404/422) e sem nenhum campo de percentual | É um contrato de API que distingue "estado de negócio" de "erro"; se algum consumidor futuro (US09) passar a tratar `sem_meta` como erro, ou se a rota passar a incluir percentuais zerados nesse estado, o contrato se rompe silenciosamente. |
+| Ausência de validação de faixa de `ano` | Mesma observação já registrada na US01: se a validação de faixa (2000–ano atual+5) for implementada futuramente, os testes de negação que hoje esperam 200 para `ano` negativo/absurdo precisarão ser invertidos para esperar 422. |
+| Contrato de resposta de `GET /api/termometro` (campos nos 3 formatos: sucesso, `sem_meta`, erro 422) | Será consumido pela tela principal (US09); qualquer alteração de campo (remover, renomear, mudar tipo) quebra esse consumidor futuro silenciosamente. |
+| Arredondamento para 1 casa decimal dos percentuais retornados | Se o arredondamento for removido ou aplicado em outro ponto do cálculo (antes de somar a diferença, por exemplo), o resultado da fórmula pode variar em casos de dízima periódica, mudando o status perto das bordas exatas (verde/amarelo/vermelho). |
+
+### 3. Decisão sobre automação de regressão
+
+**Decisão: sim, testes de regressão automatizados são necessários agora, com prioridade máxima
+entre as três US já implementadas**, pelos seguintes motivos:
+
+1. Esta é a US que implementa o **núcleo de valor do produto** (a fórmula do termômetro em si).
+   Diferente de bugs de validação de entrada (que geram um erro HTTP visível), um erro na
+   fórmula de cálculo produz uma resposta HTTP 200 "plausível", porém com o status de negócio
+   errado — o tipo de defeito mais perigoso de não pegar, porque não quebra nada de forma óbvia
+   em produção, só engana o usuário sobre seu próprio orçamento.
+2. A fórmula tem múltiplas condições combinadas (`diferenca <= 0`, `0 < diferenca <= 15`,
+   `diferenca > 15`, `percentualMetaGasta >= 100` com prioridade sobre as demais) e dois ramos
+   adicionais de `% do mês decorrido` (passado/futuro) sem cenário BDD literal — exatamente o
+   tipo de lógica onde um refactor aparentemente inofensivo (trocar `>=` por `>`, inverter uma
+   prioridade) quebra silenciosamente um caso de borda específico.
+3. O contrato de resposta já será consumido pela tela principal (US09), que é a entrega visual
+   final do produto — qualquer regressão de contrato aqui se propaga diretamente para a
+   experiência do usuário final.
+
+Não foi criada suíte de regressão para aspectos de performance/concorrência de leitura (ex.:
+muitos gastos agregados simultaneamente) — fora de escopo desta US e desproporcional ao tamanho
+da funcionalidade nesta versão.
+
+### 4. Estrutura dos testes de QA criados
+
+```
+tests/qa/
+  regressao/visualizar-termometro.regressao.test.ts       (5 testes)
+  negacao/visualizar-termometro.negacao.test.ts            (10 testes)
+  exploratorio/visualizar-termometro.exploratorio.test.ts  (4 testes)
+```
+
+### 5. Resultado da execução
+
+`npm test` executado em 2026-08-12: **todos os 126 testes passaram** (81 já existentes de
+US01+US02 + 24 do dev da US03 + 19 novos do QA da US03: 5 regressão + 10 negação + 4
+exploratório — note que 2 dos casos exploratórios/negação reaproveitam a mesma suíte para
+cobrir múltiplas asserções, então a contagem de arquivos/`describe` não bate 1:1 com a
+contagem de `it`). Nenhuma regressão nas US01/US02 foi causada pela US03, e nenhum defeito real
+foi encontrado na fórmula do termômetro durante a exploração — apenas o comportamento já
+documentado e aceito de ausência de validação de faixa de `ano` (seção 1).
+
+Nenhum gap de especificação novo foi identificado nesta US: as duas extensões de `% do mês
+decorrido` (mês passado = 100%, mês futuro = 0%) que não têm cenário BDD literal já estão
+documentadas em prosa no próprio documento de escopo (regra 3, "Decisão de ambiguidade"), então
+não constituem um gap não resolvido — apenas uma decisão de produto já tomada e devidamente
+registrada, agora também coberta por teste exploratório do QA.
+
+---

@@ -824,3 +824,105 @@ final deste documento). Nenhuma regressão nas US anteriores foi causada pela US
 defeito real foi encontrado.
 
 ---
+
+## US07 — Remover gasto
+
+**BDD fonte**: [`docs/bdd/remover-gasto.md`](./bdd/remover-gasto.md)
+**Escopo/regras de negócio**: [`docs/backlog/escopo-termometro-gastos.md`](./backlog/escopo-termometro-gastos.md), regra 2 (Gastos)
+**Código validado**: `src/domain/gasto.ts` (`deleteGasto`), `src/routes/gastos.ts` (`DELETE /api/gastos/:id`)
+**Testes do dev (não duplicados aqui)**: `tests/unit/remover-gasto.test.ts` (API via Supertest,
+cobrindo os 3 cenários literais do BDD)
+
+### 1. Resumo: implementado vs. BDD
+
+O endpoint `DELETE /api/gastos/:id` implementa integralmente os 3 cenários do BDD: remoção com
+sucesso (204, total remanescente correto na listagem), remoção do único gasto do mês (limite,
+total passa a 0.00), e rejeição de remoção de gasto inexistente (404, nenhum gasto existente é
+alterado).
+
+Diferente da rota equivalente de meta (US08, ver defeito na seção correspondente), a rota de
+gasto **valida explicitamente** que o `id` do path é um inteiro (`Number.isInteger(id)`) antes
+de consultar o Prisma, retornando 404 controlado para qualquer `id` malformado — este é o
+comportamento correto e serve de referência para a correção sugerida na US08.
+
+Nenhuma divergência entre BDD e código foi encontrada, e nenhum defeito real foi identificado
+nesta US (a operação destrutiva é implementada de forma robusta).
+
+### 2. Classificação dos testes por tipo
+
+#### Funcional (caminho feliz)
+
+Cobertos pelos testes do dev em `tests/unit/remover-gasto.test.ts`. A suíte de regressão do QA
+(`tests/qa/regressao/remover-gasto.regressao.test.ts`) complementa validando o contrato de
+resposta (204 sem corpo; 404 com código de erro estável) e, com foco em **integridade de dados**
+(operação destrutiva): após a remoção, o gasto não existe mais em nenhuma consulta (Prisma
+direto, listagem US04 e agregação do termômetro US03) — sem nenhum registro fantasma — e remover
+um gasto entre outros dois não afeta os remanescentes (nenhum id trocado, nenhum valor
+alterado).
+
+- Risco: **Baixo** para o caminho funcional; **Médio** para a garantia de integridade de dados
+  de uma operação destrutiva, que é justamente o tipo de defeito que passaria despercebido em
+  revisão de código superficial (ex.: um `deleteMany` acidentalmente amplo, ou um filtro
+  incorreto).
+
+#### Negação/erro
+
+O BDD nomeia 1 cenário de erro (gasto inexistente). A suíte
+`tests/qa/negacao/remover-gasto.negacao.test.ts` complementa com:
+
+- `id` no path com tipo/formato inesperado (`"abc"`, `"8.5"`, `"-1"`) — todos tratados como
+  gasto inexistente e retornam 404 de forma controlada, sem erro de banco;
+- **idempotência do 404 na segunda tentativa**: remover o mesmo gasto duas vezes — a primeira
+  tentativa retorna 204, a segunda (recurso já removido) retorna 404, nunca 204 novamente nem um
+  erro 500.
+
+- Risco: **Baixo** — todos os casos já são tratados corretamente pelo código atual; o valor
+  desta suíte é sobretudo de rede de segurança de regressão para uma implementação que já está
+  correta.
+
+#### Exploratório/limite
+
+O BDD cobre "remover o único gasto do mês" via a listagem (US04). A suíte
+`tests/qa/exploratorio/remover-gasto.exploratorio.test.ts` explora o caso sugerido
+explicitamente: **remover todos os gastos de um mês, um por um, até o termômetro mostrar 0%
+corretamente** — hipótese confirmada: o `totalGasto` converge corretamente a cada remoção
+intermediária (300 → 200 → 0), e o status final é `"verde"` (não `"sem_meta"`, já que a meta
+continua cadastrada; só os gastos são removidos) com `percentualMetaGasta = 0`.
+
+- Risco: **Médio** — é a confirmação mais direta de que a agregação do termômetro (`SUM`) se
+  comporta corretamente no caso extremo de zero linhas remanescentes, sem nenhum resíduo do
+  estado anterior (ex.: um cache incorretamente não invalidado, o que não é o caso aqui, já que
+  o termômetro sempre recalcula em tempo real).
+
+#### Regressão
+
+| Regra sensível | O que pode impactar se mudar |
+|---|---|
+| Remoção real (não soft-delete) do registro `Gasto` | Se `deleteGasto` passar a fazer soft-delete (ex.: marcar um campo `removido: true`), a listagem (US04) e o termômetro (US03) precisariam ser atualizados para filtrar esses registros, ou passariam a contar gastos "removidos" indevidamente. |
+| Validação explícita `Number.isInteger(id)` na rota, antes de consultar o Prisma | Se removida, `DELETE /api/gastos/abc` passaria a tentar consultar o Prisma com `NaN`, resultando no mesmo tipo de defeito (500) já documentado na US08 para meta — ver aquela seção. |
+| Agregação do termômetro (`SUM`) com zero linhas remanescentes retorna 0, não `null`/erro | `agregado._sum.valor ?? 0` já trata esse caso (US03); se essa coalescência for removida, o termômetro quebraria exatamente no caso "remover o último gasto do mês". |
+
+### 3. Decisão sobre automação de regressão
+
+**Decisão: sim, testes de regressão automatizados são necessários agora**, principalmente pela
+natureza destrutiva e irreversível da operação — qualquer regressão de integridade de dados
+(remoção incompleta, remoção de mais de um registro, remoção que não reflete na listagem/
+termômetro) tem impacto direto e imediato na confiança do usuário nos números exibidos.
+
+### 4. Estrutura dos testes de QA criados
+
+```
+tests/qa/
+  regressao/remover-gasto.regressao.test.ts       (4 testes)
+  negacao/remover-gasto.negacao.test.ts            (4 testes)
+  exploratorio/remover-gasto.exploratorio.test.ts  (1 teste)
+```
+
+### 5. Resultado da execução
+
+`npm test` executado em 2026-08-12: todos os testes desta US passaram (ver resumo consolidado ao
+final deste documento). Nenhuma regressão nas US anteriores foi causada pela US07, e nenhum
+defeito real foi encontrado — a implementação da remoção de gasto é robusta e serve de
+referência de comportamento correto para a US08 (ver defeito real encontrado naquela seção).
+
+---

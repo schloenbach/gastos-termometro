@@ -265,3 +265,29 @@ export async function updateGasto(
   // formato brasileiro dd/mm/aaaa, não em ISO.
   return { status: "updated", gasto: { ...gasto, data: formatarDataBr(gasto.data) } };
 }
+
+export type DeleteGastoResult = { status: "not_found" } | { status: "deleted" };
+
+/**
+ * Remove um gasto já registrado, identificado por `id`, seguindo as regras do
+ * BDD `docs/bdd/remover-gasto.md` (US07):
+ * - só é permitido remover se já existir um gasto com o `id` informado; caso
+ *   contrário, a operação é rejeitada (not_found) e nenhum gasto existente é
+ *   alterado
+ * - após a remoção, o total gasto do mês/ano ao qual o gasto pertencia passa
+ *   a considerar apenas os gastos remanescentes — consequência natural de
+ *   deletar o registro do banco, já que o cálculo do termômetro e a listagem
+ *   sempre consultam os gastos em tempo real (ver US03/US04)
+ */
+export async function deleteGasto(prisma: PrismaClient, id: number): Promise<DeleteGastoResult> {
+  // cenário: rejeitar remoção de gasto inexistente — nenhuma alteração é
+  // feita, pois retornamos antes de tentar deletar do banco.
+  const existing = await prisma.gasto.findUnique({ where: { id } });
+  if (!existing) {
+    return { status: "not_found" };
+  }
+
+  await prisma.gasto.delete({ where: { id } });
+
+  return { status: "deleted" };
+}

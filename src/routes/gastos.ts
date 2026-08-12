@@ -2,6 +2,7 @@ import type { FastifyInstance } from "fastify";
 import type { PrismaClient } from "@prisma/client";
 import {
   createGasto,
+  deleteGasto,
   updateGasto,
   type EditarGastoRawInput,
   type RegistrarGastoRawInput,
@@ -10,7 +11,8 @@ import { listarGastos, type ListarGastosRawQuery } from "../domain/gastos-lista"
 
 /**
  * Rotas HTTP relacionadas a gastos (US02 — registrar gasto; US04 — listar
- * gastos de um mês/ano; US06 — editar gasto). Mantém a lógica de negócio em
+ * gastos de um mês/ano; US06 — editar gasto; US07 — remover gasto). Mantém a
+ * lógica de negócio em
  * src/domain/gasto.ts e src/domain/gastos-lista.ts, apenas traduzindo o
  * resultado do domínio para respostas HTTP aqui.
  *
@@ -76,6 +78,34 @@ export function registerGastoRoutes(
         });
       case "updated":
         return reply.status(200).send(result.gasto);
+    }
+  });
+
+  // US07 — remover gasto: o id identifica explicitamente qual gasto remover
+  // (via path param), mesmo padrão de identificação usado na edição (US06).
+  app.delete("/api/gastos/:id", async (request, reply) => {
+    const params = request.params as { id: string };
+    const id = Number(params.id);
+
+    if (!Number.isInteger(id)) {
+      // id fora do formato esperado (inteiro) — tratado como gasto
+      // inexistente, mesmo comportamento de um id numérico não encontrado.
+      return reply.status(404).send({
+        error: "gasto_nao_encontrado",
+        message: "Não existe gasto registrado com o id informado.",
+      });
+    }
+
+    const result = await deleteGasto(prisma, id);
+
+    switch (result.status) {
+      case "not_found":
+        return reply.status(404).send({
+          error: "gasto_nao_encontrado",
+          message: "Não existe gasto registrado com o id informado.",
+        });
+      case "deleted":
+        return reply.status(204).send();
     }
   });
 

@@ -926,3 +926,191 @@ defeito real foi encontrado — a implementação da remoção de gasto é robus
 referência de comportamento correto para a US08 (ver defeito real encontrado naquela seção).
 
 ---
+
+## US08 — Remover meta de um mês/ano
+
+**BDD fonte**: [`docs/bdd/remover-meta-mensal.md`](./bdd/remover-meta-mensal.md)
+**Escopo/regras de negócio**: [`docs/backlog/escopo-termometro-gastos.md`](./backlog/escopo-termometro-gastos.md), regra 1 (Meta mensal)
+**Código validado**: `src/domain/meta.ts` (`deleteMetaMensal`), `src/routes/metas.ts` (`DELETE /api/metas/:mes/:ano`)
+**Testes do dev (não duplicados aqui)**: `tests/unit/remover-meta-mensal.test.ts` (API via
+Supertest, cobrindo os 4 cenários literais do BDD)
+
+### 1. Resumo: implementado vs. BDD — DEFEITO REAL ENCONTRADO
+
+O endpoint `DELETE /api/metas/:mes/:ano` implementa corretamente os 4 cenários literais do BDD:
+remoção com sucesso do mês corrente (204, termômetro passa a `sem_meta`), remoção de mês
+anterior ao corrente, remoção que não apaga os gastos já registrados no mês (limite, gastos e
+listagem preservados), e rejeição de remoção quando não existe meta cadastrada (404).
+
+**Defeito real encontrado** (fora dos cenários literais do BDD, mas dentro da regra de negócio 1
+do escopo — "editar/remover uma meta só é permitido informando `mes`/`ano` explicitamente"):
+diferente de `PUT /api/metas/:mes/:ano` (US05, que revalida `mes`/`ano` do path com
+`validateDefinirMetaInput`) e diferente de `DELETE`/`PUT /api/gastos/:id` (US06/US07, que
+validam explicitamente `Number.isInteger(id)` antes de consultar o Prisma), a rota
+`DELETE /api/metas/:mes/:ano` **não valida em nenhum momento** que os segmentos `mes`/`ano` do
+path sejam números inteiros — ela apenas faz `Number(params.mes)` / `Number(params.ano)` e
+repassa o resultado direto para `deleteMetaMensal`, que por sua vez chama
+`prisma.metaMensal.findUnique({ where: { mes_ano: { mes, ano } } })` sem nenhuma validação
+prévia.
+
+Quando o segmento do path não é numérico (ex.: `DELETE /api/metas/abc/2026`), `Number("abc")`
+produz `NaN`. O Prisma rejeita `NaN` como argumento de um campo `Int` obrigatório da chave
+composta com uma `PrismaClientValidationError`, que **não é capturada em nenhum lugar** — o
+Fastify converte essa exceção não tratada em uma resposta **HTTP 500 (Internal Server Error)**,
+em vez do 404 (recurso não encontrado, análogo ao comportamento correto de US06/US07) ou 422
+(parâmetro malformado, análogo ao comportamento de US05 para o mesmo tipo de entrada) que seriam
+os comportamentos controlados esperados.
+
+Confirmado empiricamente (via chamada direta à API, não só leitura de código) nos dois
+segmentos do path:
+
+```
+DELETE /api/metas/abc/2026 -> 500 (PrismaClientValidationError: Argument `mes` is missing)
+DELETE /api/metas/8/abc    -> 500 (PrismaClientValidationError: Argument `ano` is missing)
+```
+
+Por outro lado, `mes`/`ano` **válidos como inteiros, porém fora do intervalo de negócio** (ex.:
+`mes=13`) **não** disparam esse defeito — `deleteMetaMensal` simplesmente não encontra a meta e
+retorna 404 corretamente, já que `13` é um `Int` válido para o Prisma, só não corresponde a
+nenhuma linha existente. O defeito é especificamente sobre valores que falham a conversão
+`Number(...)` (resultando em `NaN`), não sobre valores fora de faixa.
+
+**Este é um defeito real de robustez de API, não corrigido pelo QA** (conforme regra do
+processo — QA não altera código de produção), documentado com 2 testes `it.fails` em
+`tests/qa/negacao/remover-meta-mensal.negacao.test.ts`, que afirmam o comportamento correto
+esperado (`status !== 500`) — hoje essa asserção falha (por isso `it.fails` "passa": o teste
+interno falhar é o resultado esperado e documentado). Se o defeito for corrigido no futuro
+(ex.: adicionando a mesma validação `Number.isInteger` já usada nas rotas de gasto, ou
+reaproveitando `validateDefinirMetaInput` como a rota PUT já faz), esses 2 testes devem ser
+convertidos de `it.fails` para `it` normal.
+
+**Sugestão de correção para o time de Dev** (não é uma ordem, é o registro de contexto do QA):
+aplicar na rota `DELETE /api/metas/:mes/:ano` a mesma validação estrutural que `PUT
+/api/metas/:mes/:ano` já aplica (reaproveitando `validateDefinirMetaInput`, retornando 422 para
+`mes`/`ano` inválidos) — o que também resolveria, de forma unificada, a assimetria 422 vs. 404
+entre US05 e US06/US07 já registrada na seção de negação da US05.
+
+Fora desse defeito, nenhuma outra divergência entre BDD e código foi encontrada.
+
+### 2. Classificação dos testes por tipo
+
+#### Funcional (caminho feliz)
+
+Cobertos pelos testes do dev em `tests/unit/remover-meta-mensal.test.ts`. A suíte de regressão
+do QA (`tests/qa/regressao/remover-meta-mensal.regressao.test.ts`) complementa validando o
+contrato de resposta (204 sem corpo; 404 com código de erro estável) e, com foco em
+**integridade de dados de uma operação destrutiva**: após remover a meta, é possível **definir
+(POST)** uma nova meta para o mesmo mês/ano com outro valor, sem conflito 409 — prova de que a
+restrição `@@unique([mes, ano])` foi de fato liberada (remoção real, não soft-delete); e o
+cenário do BDD "remover a meta não apaga os gastos" é revalidado também via `GET /api/termometro`
+e `GET /api/gastos` consultados com mês/ano **corrente padrão** (sem informar `mes`/`ano` na
+query), não só com os parâmetros explícitos já usados pelo dev.
+
+- Risco: **Baixo** para o caminho funcional; **Alto** para a garantia de integridade de dados
+  (liberação real da unicidade), já que uma falha aqui (ex.: meta "fantasma" bloqueando
+  recriação) frustraria diretamente o propósito de negócio desta US ("redefinir o orçamento do
+  zero").
+
+#### Negação/erro
+
+O BDD nomeia 1 cenário de erro literal (mês/ano sem meta cadastrada). A suíte
+`tests/qa/negacao/remover-meta-mensal.negacao.test.ts` complementa com:
+
+- **os 2 testes `it.fails` do defeito real** descrito na seção 1 (`mes`/`ano` não numéricos no
+  path causam 500);
+- confirmação de que `mes`/`ano` válidos como inteiros mas fora do intervalo de negócio (ex.:
+  `mes=13`) **não** crasham — retornam 404 controlado, contrastando com o defeito acima e
+  confirmando que o problema é especificamente sobre `NaN`, não sobre valores fora de faixa;
+- **idempotência do 404 na segunda tentativa**: remover a mesma meta duas vezes — primeira
+  tentativa 204, segunda tentativa 404;
+- **concorrência simples**: editar (PUT, US05) um mês/ano que acabou de ser removido retorna
+  404.
+
+- Risco: **Alto** — esta é a US com o defeito real mais sério encontrado nesta rodada (uma
+  exceção não tratada retornando 500 para uma entrada de usuário plausível, como um erro de
+  digitação em uma URL construída manualmente ou por um cliente mal implementado).
+
+#### Exploratório/limite
+
+O BDD cobre o caso de remover a meta sem apagar os gastos (limite). A suíte
+`tests/qa/exploratorio/remover-meta-mensal.exploratorio.test.ts` explora:
+
+- **remover e recriar imediatamente** uma meta para o mesmo mês/ano, com novo valor: hipótese
+  confirmada — o termômetro passa a usar o novo valor como `valorMeta` na consulta seguinte, sem
+  nenhum resquício do valor antigo (reforça, de outro ângulo, a garantia de integridade de dados
+  já testada na regressão);
+- remover a meta de um **mês passado (encerrado)** não tem nenhum efeito colateral sobre a meta
+  e o termômetro do mês corrente — confirmado, sem surpresas, graças à unicidade composta
+  `(mes, ano)`.
+
+- Risco: **Baixo/Médio** — nenhum comportamento inesperado encontrado; o valor é sobretudo de
+  documentação de comportamento correto.
+
+#### Regressão
+
+| Regra sensível | O que pode impactar se mudar |
+|---|---|
+| **Ausência de validação de `mes`/`ano` do path em `DELETE /api/metas/:mes/:ano`** (defeito real, seção 1) | Enquanto não corrigido, qualquer cliente que envie um path malformado recebe 500 em vez de um erro controlado — deve ser tratado como item de correção, não apenas de teste. |
+| Remoção real (não soft-delete) do registro `MetaMensal`, liberando a unicidade `(mes, ano)` | Se `deleteMetaMensal` passar a fazer soft-delete, uma recriação (POST) subsequente para o mesmo mês/ano voltaria a colidir com 409 indevidamente, quebrando o propósito de negócio desta US. |
+| Ausência de relação entre `Gasto` e `MetaMensal` no schema | Base de "remover a meta não apaga os gastos". Se uma relação (ex.: FK com `onDelete: Cascade`) for introduzida futuramente sem cuidado, essa garantia de negócio se romperia silenciosamente. |
+| Estado `sem_meta` do termômetro (US03) recalculado em tempo real, também via resolução de mês/ano PADRÃO (sem query params) | Reexercitado nesta US com a consulta padrão, não só explícita — se a resolução padrão de mês/ano corrente (US03/US04) divergir da lógica usada pela remoção, o "sem_meta" poderia não aparecer quando esperado. |
+
+### 3. Decisão sobre automação de regressão
+
+**Decisão: sim, testes de regressão automatizados são necessários agora, apesar da baixa
+prioridade de produto desta US**, pelos seguintes motivos, que se sobrepõem à justificativa
+original de prioridade baixa do backlog:
+
+1. **O defeito real encontrado (500 em vez de erro controlado) justifica, por si só, manter uma
+   rede de segurança automatizada** — os 2 testes `it.fails` são o mecanismo escolhido para
+   isso, permitindo rastrear o defeito sem bloquear a suíte nem alterar código de produção fora
+   do escopo do QA.
+2. É uma operação destrutiva e irreversível sobre uma restrição de unicidade de banco
+   (`@@unique([mes, ano])`) — qualquer regressão de integridade de dados aqui (remoção
+   incompleta, ou pior, remoção que não libera a unicidade) bloquearia o próprio propósito de
+   negócio da US ("redefinir o orçamento do zero").
+
+### 4. Estrutura dos testes de QA criados
+
+```
+tests/qa/
+  regressao/remover-meta-mensal.regressao.test.ts       (4 testes)
+  negacao/remover-meta-mensal.negacao.test.ts            (5 testes, incluindo 2 it.fails de defeito real documentado)
+  exploratorio/remover-meta-mensal.exploratorio.test.ts  (2 testes)
+```
+
+### 5. Resultado da execução
+
+`npm test` executado em 2026-08-12: **todos os 199 testes do repositório passaram** (32
+arquivos de teste), incluindo os 2 testes `it.fails` que documentam o defeito de `mes`/`ano`
+não numéricos em `DELETE /api/metas/:mes/:ano` retornando 500 (eles "passam" porque a asserção
+interna falha como esperado — mesmo mecanismo já usado na US02 para o defeito histórico de
+`valor: Infinity`, hoje corrigido). Nenhuma regressão nas US01–US07 foi causada pela US08.
+
+**Defeito real encontrado** (não corrigido pelo QA, ver seção 1 para detalhes completos e
+sugestão de correção): `DELETE /api/metas/:mes/:ano` com `mes` ou `ano` não numéricos no path
+retorna HTTP 500 (exceção não tratada do Prisma) em vez de um erro controlado (404 ou 422).
+Reportado para correção futura do time de Dev.
+
+Nenhum gap de especificação novo foi identificado nas US05–US08: todas as decisões de produto já
+documentadas em US01/US02/US03 (ausência de validação de faixa de `ano`, normalização de
+`descricao: ""` para `null`) se propagam coerentemente para edição e remoção, sem nenhuma
+ambiguidade nova introduzida por essas operações.
+
+---
+
+## Resumo consolidado da rodada de QA — US04 (gap-fill) e US05–US08
+
+| US | Testes do dev (não duplicados) | Testes novos do QA | Resultado |
+|---|---|---|---|
+| US04 | 4 (`tests/unit/listar-gastos-mes.test.ts`) | 0 (cobertura via US03 e integrações de US05–US08) | Sem divergência, sem defeito |
+| US05 | 5 (`tests/unit/editar-meta-mensal.test.ts`) | 15 (4 regressão + 9 negação + 2 exploratório) | Sem defeito; observação de assimetria 422/404 com US06/07 |
+| US06 | 4 (`tests/unit/editar-gasto.test.ts`) | 16 (4 regressão + 9 negação + 3 exploratório) | Sem defeito |
+| US07 | 3 (`tests/unit/remover-gasto.test.ts`) | 9 (4 regressão + 4 negação + 1 exploratório) | Sem defeito; implementação de referência para US08 |
+| US08 | 4 (`tests/unit/remover-meta-mensal.test.ts`) | 11 (4 regressão + 5 negação + 2 exploratório) | **1 defeito real** (500 em vez de erro controlado) |
+
+`npm test` executado em 2026-08-12 (rodada completa do repositório, incluindo US01–US08):
+**32 arquivos de teste, 199 testes, todos passando** — nenhuma regressão nas US já existentes
+(US01–US04) foi causada pelas suítes novas desta rodada (US05–US08).
+
+---

@@ -27,12 +27,18 @@ export interface DefinirMetaInput {
 }
 
 /**
- * Validação pura da entrada de "definir meta". Não acessa banco de dados nem
- * rede — só regras de formato/faixa descritas no BDD (US01).
+ * Validação pura de `mes`/`ano`, reutilizada por qualquer operação que
+ * identifique uma meta mensal via esses dois campos (criação, edição — via
+ * `validateDefinirMetaInput` — e remoção, via `DELETE /api/metas/:mes/:ano`
+ * na rota, US08). Isolada para que a remoção possa validar mes/ano sem
+ * exigir `valor`, que não faz parte do payload de remoção.
  */
-export function validateDefinirMetaInput(input: DefinirMetaRawInput): ValidationResult {
+export function validateMesAnoInput(input: {
+  mes?: unknown;
+  ano?: unknown;
+}): ValidationResult {
   const errors: ValidationError[] = [];
-  const { mes, ano, valor } = input;
+  const { mes, ano } = input;
 
   // cenário: rejeitar definição de meta com mês fora do intervalo válido (1 a 12)
   if (typeof mes !== "number" || !Number.isInteger(mes) || mes < 1 || mes > 12) {
@@ -42,6 +48,18 @@ export function validateDefinirMetaInput(input: DefinirMetaRawInput): Validation
   if (typeof ano !== "number" || !Number.isInteger(ano)) {
     errors.push({ field: "ano", message: "ano deve ser um número inteiro" });
   }
+
+  return { valid: errors.length === 0, errors };
+}
+
+/**
+ * Validação pura da entrada de "definir meta". Não acessa banco de dados nem
+ * rede — só regras de formato/faixa descritas no BDD (US01).
+ */
+export function validateDefinirMetaInput(input: DefinirMetaRawInput): ValidationResult {
+  const mesAnoValidation = validateMesAnoInput(input);
+  const errors: ValidationError[] = [...mesAnoValidation.errors];
+  const { valor } = input;
 
   // cenário: rejeitar definição de meta com valor zero ou negativo
   if (typeof valor !== "number" || Number.isNaN(valor) || valor <= 0) {
@@ -148,4 +166,40 @@ export async function updateMetaMensal(
   });
 
   return { status: "updated", meta };
+}
+
+export type DeleteMetaMensalResult = { status: "not_found" } | { status: "deleted" };
+
+/**
+ * Remove a meta mensal cadastrada para o mes/ano informados, seguindo as
+ * regras do BDD `docs/bdd/remover-meta-mensal.md` (US08):
+ * - só é permitido remover se já existir meta para o mes/ano informado; caso
+ *   contrário, a operação é rejeitada (not_found) e nenhuma meta é alterada
+ * - remover a meta afeta apenas o registro de MetaMensal: os gastos já
+ *   registrados naquele mês permanecem intactos (não há nenhuma relação
+ *   entre Gasto e MetaMensal no schema — a remoção da meta não tem como
+ *   afetar os gastos, então nenhuma ação extra é necessária aqui)
+ */
+export async function deleteMetaMensal(
+  prisma: PrismaClient,
+  mes: number,
+  ano: number
+): Promise<DeleteMetaMensalResult> {
+  // cenário: rejeitar remoção de meta quando não existe meta cadastrada para
+  // o mês/ano informado
+  const existing = await prisma.metaMensal.findUnique({
+    where: { mes_ano: { mes, ano } },
+  });
+
+  if (!existing) {
+    return { status: "not_found" };
+  }
+
+  // cenários: remover meta do mês corrente e remover meta de um mês anterior
+  // ao corrente — ambos seguem o mesmo caminho de remoção.
+  await prisma.metaMensal.delete({
+    where: { mes_ano: { mes, ano } },
+  });
+
+  return { status: "deleted" };
 }

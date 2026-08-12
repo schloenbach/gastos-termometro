@@ -91,3 +91,61 @@ export async function createMetaMensal(
 
   return { status: "created", meta };
 }
+
+/**
+ * Dados brutos recebidos na requisição de edição de meta, ainda não
+ * validados. `mes`/`ano` aqui identificam explicitamente QUAL meta editar
+ * (obrigatórios), diferente dos filtros opcionais de US03/US04.
+ */
+export interface EditarMetaRawInput {
+  mes?: unknown;
+  ano?: unknown;
+  valor?: unknown;
+}
+
+export type UpdateMetaMensalResult =
+  | { status: "invalid"; errors: ValidationError[] }
+  | { status: "not_found" }
+  | { status: "updated"; meta: MetaMensal };
+
+/**
+ * Edita (atualiza) o valor de uma meta mensal já cadastrada para o mes/ano
+ * informados, seguindo as regras do BDD `docs/bdd/editar-meta-mensal.md`
+ * (US05):
+ * - valor deve ser > 0 (mesma validação usada na criação — US01)
+ * - só é permitido editar se já existir meta para o mes/ano informado; caso
+ *   contrário, a operação é rejeitada (not_found) e nenhuma meta é criada
+ * - não há restrição de "passado/futuro": editar meta de mês anterior ao
+ *   corrente (retroativo) é permitido normalmente
+ */
+export async function updateMetaMensal(
+  prisma: PrismaClient,
+  input: EditarMetaRawInput
+): Promise<UpdateMetaMensalResult> {
+  const validation = validateDefinirMetaInput(input);
+  if (!validation.valid) {
+    return { status: "invalid", errors: validation.errors };
+  }
+
+  const { mes, ano, valor } = input as DefinirMetaInput;
+
+  // cenário: rejeitar edição de meta quando não existe meta cadastrada para
+  // o mês/ano informado
+  const existing = await prisma.metaMensal.findUnique({
+    where: { mes_ano: { mes, ano } },
+  });
+
+  if (!existing) {
+    return { status: "not_found" };
+  }
+
+  // cenários: editar meta do mês corrente com valor válido, editar meta de
+  // mês anterior (retroativo) e editar para o menor valor positivo permitido
+  // (0.01) — todos seguem o mesmo caminho de atualização.
+  const meta = await prisma.metaMensal.update({
+    where: { mes_ano: { mes, ano } },
+    data: { valor },
+  });
+
+  return { status: "updated", meta };
+}

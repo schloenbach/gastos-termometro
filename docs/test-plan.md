@@ -581,3 +581,129 @@ QA das US05–US08 (ver seção "Resultado da execução" de cada uma abaixo, e 
 ao final deste documento).
 
 ---
+
+## US05 — Editar meta de um mês/ano
+
+**BDD fonte**: [`docs/bdd/editar-meta-mensal.md`](./bdd/editar-meta-mensal.md)
+**Escopo/regras de negócio**: [`docs/backlog/escopo-termometro-gastos.md`](./backlog/escopo-termometro-gastos.md), regra 1 (Meta mensal)
+**Código validado**: `src/domain/meta.ts` (`updateMetaMensal`), `src/routes/metas.ts` (`PUT /api/metas/:mes/:ano`)
+**Testes do dev (não duplicados aqui)**: `tests/unit/editar-meta-mensal.test.ts` (API via
+Supertest, cobrindo os 5 cenários literais do BDD)
+
+### 1. Resumo: implementado vs. BDD
+
+O endpoint `PUT /api/metas/:mes/:ano` implementa integralmente os 5 cenários do BDD: edição
+válida do mês corrente, edição de mês anterior (retroativa), edição para o menor valor positivo
+permitido (0.01, limite), rejeição de valor zero/negativo (422, meta original preservada), e
+rejeição quando não existe meta para o mês/ano informado (404, nenhuma meta é criada — a edição
+nunca funciona como upsert).
+
+`updateMetaMensal` reaproveita exatamente a mesma validação de "definir meta" (US01,
+`validateDefinirMetaInput`), o que é coerente com o BDD (mesma regra de `valor > 0`) e explica
+por que `mes`/`ano` também são revalidados estruturalmente na edição, mesmo já vindo do path
+param que identifica qual meta editar — ver observação de comportamento na seção de Negação
+abaixo (não é um bug, mas é uma nuance de design que vale documentar).
+
+Nenhuma divergência entre BDD e código foi encontrada, e nenhum defeito real foi identificado
+nesta US.
+
+### 2. Classificação dos testes por tipo
+
+#### Funcional (caminho feliz)
+
+Cobertos pelos testes do dev em `tests/unit/editar-meta-mensal.test.ts`. A suíte de regressão do
+QA (`tests/qa/regressao/editar-meta-mensal.regressao.test.ts`) complementa validando o contrato
+de resposta (sucesso 200 e erro 404/422) e, principalmente, a **integração ponta a ponta com o
+termômetro (US03)**: editar o valor de uma meta já cadastrada muda imediatamente o
+`percentualMetaGasta` e o `valorMeta` retornados por `GET /api/termometro`, sem nenhuma ação
+adicional — prova de que o termômetro nunca armazena um valor derivado, sempre recalcula em
+tempo real a partir da meta vigente.
+
+- Risco: **Baixo** para o caminho funcional em si; **Médio** para a integração com o
+  termômetro, por ser a forma mais provável de um usuário perceber (ou não perceber) uma
+  correção de orçamento que ele mesmo fez.
+
+#### Negação/erro
+
+O BDD nomeia 2 cenários de erro (valor ≤ 0; mês/ano sem meta cadastrada). A suíte
+`tests/qa/negacao/editar-meta-mensal.negacao.test.ts` complementa com:
+
+- payload de corpo malformado (`valor` ausente, string, `null`, zero);
+- **mes/ano inválidos no path param** (`/api/metas/abc/2026`, `/api/metas/13/2026`,
+  `/api/metas/8/2026.5`) — todos rejeitados com **422** (não 404), porque `mes`/`ano` do path
+  são revalidados pela mesma `validateDefinirMetaInput` da criação, antes mesmo de se checar se
+  a meta existe. Isso é um comportamento observado e documentado (**não é um bug**: `mes`/`ano`
+  estruturalmente inválidos nunca poderiam identificar uma meta real, então 422 antes de 404 é
+  defensável), mas é uma nuance de design que vale registrar como referência de comportamento
+  esperado — e que **contrasta** com o comportamento das rotas de gasto (US06/US07), onde um
+  `id` de path malformado é tratado explicitamente como "não encontrado" (404), não como erro
+  de validação (422). Essa assimetria entre as duas famílias de rotas (meta vs. gasto) é uma
+  inconsistência pequena de contrato de API entre US05 e US06/US07 — registrada como observação
+  de qualidade, não como defeito bloqueante, já que ambos os comportamentos (422 e 404) são
+  aceitáveis isoladamente e nenhum BDD exige um dos dois especificamente para este caso;
+- **concorrência simples**: editar (PUT) um mês/ano que acabou de ser removido por uma operação
+  de remoção (US08) retorna 404, exatamente como se a meta nunca tivesse existido — confirma que
+  não há nenhuma condição de corrida ou cache que faria a edição "reviver" uma meta removida;
+- editar a mesma meta duas vezes em sequência sempre aplica a última alteração enviada, sem erro
+  na segunda edição (a edição, diferente da remoção, não tem um estado "já editado" que bloqueie
+  reedições — isso é esperado e não é uma idempotência de erro, como seria o caso de um DELETE).
+
+- Risco: **Médio** — a assimetria 422 vs. 404 entre meta e gasto para path params malformados é
+  o achado mais relevante desta seção; vale a pena o PM decidir, em algum momento, se as duas
+  famílias de rotas devem convergir para o mesmo comportamento por consistência de API, mesmo
+  sem um cenário BDD que force isso hoje.
+
+#### Exploratório/limite
+
+O BDD cobre a borda do menor valor positivo (0.01), mas não outras bordas relevantes de edição
+especificamente. A suíte `tests/qa/exploratorio/editar-meta-mensal.exploratorio.test.ts` explora:
+
+- **editar a meta para o mesmo valor que ela já tinha** (hipótese de "no-op real"): resultado
+  observado — não há checagem de "valor inalterado, pular update" no código; a linha é
+  regravada no banco mesmo assim, mas o efeito observável pela API é idêntico a um no-op (200,
+  mesmo valor final). Não é um problema, apenas uma confirmação de que não há otimização (nem
+  necessidade dela) para esse caso;
+- ausência de validação de faixa de `ano`, herdada da US01, também vale para a edição (mesma
+  função de validação) — comportamento já aceito, não é um gap novo.
+
+- Risco: **Baixo**.
+
+#### Regressão
+
+| Regra sensível | O que pode impactar se mudar |
+|---|---|
+| `updateMetaMensal` reaproveita `validateDefinirMetaInput` (mesma regra de `valor > 0` e mesma validação estrutural de `mes`/`ano`) | Se essa reutilização for quebrada (ex.: validações divergentes entre criar e editar), a US01 e a US05 podem passar a aceitar/rejeitar valores diferentes para o mesmo tipo de entrada, confundindo o usuário. |
+| Edição não funciona como upsert (404 quando não existe meta, nunca cria) | Se isso mudar silenciosamente para um upsert, o usuário perderia a proteção contra "editar" por engano um mês/ano sem meta, criando uma meta não intencional. |
+| Termômetro (US03) recalcula em tempo real a partir do valor de meta vigente, nunca armazenando um valor derivado | Se o termômetro passar a cachear ou armazenar o percentual calculado, editar a meta deixaria de refletir imediatamente — regressão silenciosa e de alto impacto perceptível pelo usuário. |
+| Comportamento 422 (não 404) para mes/ano estruturalmente inválidos no path | Se corrigido para convergir com o padrão 404 de US06/US07 (ver observação na seção de negação), os testes que hoje esperam 422 para `/api/metas/abc/2026` precisam ser atualizados para esperar 404. |
+
+### 3. Decisão sobre automação de regressão
+
+**Decisão: sim, testes de regressão automatizados são necessários agora**, pelos seguintes
+motivos:
+
+1. É uma operação de escrita que afeta diretamente o cálculo do termômetro (núcleo de valor do
+   produto, US03) — qualquer regressão na integração entre edição de meta e recálculo do
+   termômetro é do tipo de defeito "silencioso" (a API responde 200 normalmente, só o número
+   exibido fica errado).
+2. A reutilização de validação entre criação (US01) e edição (US05) é um ponto de acoplamento
+   que vale travar com teste, para detectar cedo se as duas operações divergirem sem intenção.
+
+### 4. Estrutura dos testes de QA criados
+
+```
+tests/qa/
+  regressao/editar-meta-mensal.regressao.test.ts       (4 testes)
+  negacao/editar-meta-mensal.negacao.test.ts            (9 testes)
+  exploratorio/editar-meta-mensal.exploratorio.test.ts  (2 testes)
+```
+
+### 5. Resultado da execução
+
+`npm test` executado em 2026-08-12: todos os testes desta US passaram (ver resumo consolidado ao
+final deste documento). Nenhuma regressão nas US anteriores foi causada pela US05. Nenhum
+defeito real foi encontrado; a única observação relevante é a assimetria de comportamento
+(422 vs. 404) entre US05 e US06/US07 para path params malformados, documentada na seção 2 como
+observação de qualidade, não como bug bloqueante.
+
+---
